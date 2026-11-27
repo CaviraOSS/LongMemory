@@ -32,7 +32,7 @@ import { hopfield_recall, type HopfieldMemory, type HopfieldResult } from './hop
 import { can_use_in_associative_recall } from './mode_gates.js';
 import { plan_strict_recall, type RecallDeps, type RecallQuery } from './recall_planner.js';
 import { normalize_recall_token, recall_document, recall_tokens, recall_vector, type RecallDocument, type RecallVector } from './recall_text.js';
-import { rank_indices, reciprocal_rank_fusion, select_diverse } from './fusion.js';
+import { rank_indices, reciprocal_rank_fusion, select_diverse_head } from './fusion.js';
 import { matrix_fusion, select_sparse_seeds } from './matrix_fusion.js';
 import {
     prepare_rerank_query, rerank_features, rerank_score, type RerankWeights,
@@ -900,7 +900,7 @@ export function associative_recall(
         });
         const selected_ids = new Set(selected.map((item) => item.node.id));
         return [...selected, ...head.filter((item) => !selected_ids.has(item.node.id)), ...ranked.slice(depth)];
-    })() : evidence_query?.aggregate || calendar !== null ? ranked : select_diverse(ranked, {
+    })() : evidence_query?.aggregate || calendar !== null ? ranked : select_diverse_head(ranked, rerank_depth, {
         lambda: policy.diversity_lambda,
         similarity: (left, right) => memory_similarity(left.node, right.node),
     });
