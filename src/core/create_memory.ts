@@ -13,11 +13,11 @@
  */
 
 
-import { IngestEngine, IngestTransaction, type IngestResult, type MemoryEvent } from './engine/index.js';
+import { IngestEngine, IngestTransaction, sketch_operations_for, type IngestResult, type MemoryEvent } from './engine/index.js';
 import { EdgeContext } from './edges/edge_context.js';
 import { insert_edge } from './edges/edge_runtime.js';
 import { hydrograph_invariants } from './invariants.js';
-import { MemorySketches } from './math/sketches.js';
+import { MemorySketches, type MemorySketchOperation } from './math/sketches.js';
 import { create_hydro_edge, DurableGraph } from './memory/durable_graph.js';
 import { decay_node, project_node_decay, reinforce_node, type decay_policy, type decay_tier } from './memory/decay_engine.js';
 import { InMemoryRecallIndex } from './recall/candidate_selection.js';
@@ -273,7 +273,9 @@ export function create_memory(config: memory_config = {}): long_memory {
     const sketches = recovered_sketches?.options.vector_dimension === cfg.embedding_dimension
         ? recovered_sketches
         : new MemorySketches({ vector_dimension: cfg.embedding_dimension });
-    if (store && !recovered_sketches && config.readonly !== true) store.save_sketch_state('global', sketches);
+    // The operation log replays onto the stored snapshot, so a snapshot the engine did not adopt (missing,
+    // or in another embedding dimension) is replaced before any operation in this dimension is appended.
+    if (store && sketches !== recovered_sketches && config.readonly !== true) store.save_sketch_state('global', sketches);
     const worlds = new WorldGraph({ dim: sketches.options.vector_dimension });
     for (const node of recovered_nodes) {
         graph.apply_node_version(node);
@@ -573,6 +575,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                 const touched_fact_refs = new Set<string>();
                 const created_node_ids = new Set<string>();
                 const created_edge_ids = new Set<string>();
+                const sketch_operations: MemorySketchOperation[] = [];
                 const touch_world_path = (world_id: string) => {
                     for (const world of engine.worlds.get_world_path(world_id)) touched_world_ids.add(world.id);
                 };
@@ -584,6 +587,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                     for (const id of result.diff.world_ids) touch_world_path(id);
                     for (const entity of result.diff.resolved_entities) touched_entity_ids.add(entity.id);
                     for (const ref of result.diff.worlddb_refs) touched_fact_refs.add(ref);
+                    sketch_operations.push(...sketch_operations_for(result));
                 };
                 const root = engine.worlds.world_list().find((world) => world.parent_world_id === null);
                 if (!root) throw new Error('connector import requires a root world');
@@ -754,7 +758,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                         const fact = engine.worlddb.get(ref);
                         if (fact) store.save_grounded_fact(fact);
                     }
-                    store.save_sketch_state('global', engine.sketches, plan.recorded_at);
+                    store.save_sketch_operations('global', sketch_operations, plan.recorded_at);
                 });
                 return {
                     plan_id: plan.sync_item_id,

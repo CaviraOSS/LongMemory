@@ -94,6 +94,13 @@ export class OjaTracker {
         return this;
     }
 
+    clone(): OjaTracker {
+        const copy = new OjaTracker(this.dimension, { learning_rate: this.learning_rate, normalize: this.normalize });
+        copy.concept = this.vector;
+        copy._observations = this._observations;
+        return copy;
+    }
+
     snapshot(): OjaSerialized {
         return {
             kind: 'oja',

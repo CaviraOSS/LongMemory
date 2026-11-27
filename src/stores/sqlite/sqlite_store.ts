@@ -276,7 +276,7 @@ export class SqliteStore implements MemoryStore {
                     `ingest committed ${result.diff.created_node_ids.length} nodes and ${result.diff.created_edge_ids.length} edges`,
                     JSON.stringify({ diff: result.diff, trace: result.trace }),
                 );
-            for (const operation of sketch_operations_for(result)) this.save_sketch_operation('global', operation, result.node.temporal.recorded_at);
+            this.save_sketch_operations('global', sketch_operations_for(result), result.node.temporal.recorded_at);
         };
         if (this.database.inTransaction) persist();
         else this.transaction(persist);
@@ -472,10 +472,11 @@ export class SqliteStore implements MemoryStore {
         }
     }
 
-    private save_sketch_operation(key: string, operation: MemorySketchOperation, recorded_at: number): void {
-        this.prepare(`INSERT INTO sketch_operations
-            (tenant_id, user_id, sketch_key, operation_json, recorded_at) VALUES (?, ?, ?, ?, ?)`)
-            .run(this.tenant_id, this.user_id, key, JSON.stringify(operation), recorded_at);
+    // Appends to the operation log that load_sketch_state replays over the last full snapshot.
+    save_sketch_operations(key: string, operations: readonly MemorySketchOperation[], at: number): void {
+        const insert = this.prepare(`INSERT INTO sketch_operations
+            (tenant_id, user_id, sketch_key, operation_json, recorded_at) VALUES (?, ?, ?, ?, ?)`);
+        for (const operation of operations) insert.run(this.tenant_id, this.user_id, key, JSON.stringify(operation), at);
     }
 
     append_cold_log(payload: unknown, event_id?: string, recorded_at = this.now()): number {
