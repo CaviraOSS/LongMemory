@@ -153,6 +153,7 @@ export function create_long_memory_app(options: server_options = {}): long_memor
     const runtime_for = (identity: catalog_identity, requested: string | null) => new mcp_runtime({
         catalog,
         identity,
+        project_id: config.mcp_project_id,
         tenant_id: config.memory.tenant_id ?? 'default',
         ...(requested !== null && requested !== 'all' ? { space_id: requested } : {}),
         space_explicit: requested !== null,

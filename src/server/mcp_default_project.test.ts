@@ -22,7 +22,7 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { create_long_memory_app } from './app.js';
-import type { server_config } from './config.js';
+import { load_server_config, type server_config } from './config.js';
 
 const api_key = 'test-key';
 
@@ -64,8 +64,26 @@ const start = async (overrides: Partial<server_config> = {}) => {
         assert.ok(text, `${name} must return text content`);
         return result.isError === true ? { error: text.text } : { body: JSON.parse(text.text) };
     };
+    const post = async (path: string, body: Record<string, unknown>) => {
+        const response = await fetch(`${base}${path}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-api-key': api_key },
+            body: JSON.stringify(body),
+        });
+        const payload = await response.json() as { data?: any; error?: unknown };
+        assert.ok(response.ok, `${path} returned ${response.status}: ${JSON.stringify(payload.error)}`);
+        return payload.data;
+    };
+    const get = async (path: string) => {
+        const response = await fetch(`${base}${path}`, { headers: { 'x-api-key': api_key } });
+        const payload = await response.json() as { data?: any; error?: unknown };
+        assert.ok(response.ok, `${path} returned ${response.status}: ${JSON.stringify(payload.error)}`);
+        return payload.data;
+    };
     return {
         call,
+        post,
+        get,
         close: async () => {
             await client.close();
             await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -75,7 +93,10 @@ const start = async (overrides: Partial<server_config> = {}) => {
     };
 };
 
-const recalled_ids = (body: { items?: Array<{ node: { id: string } }> }) => (body.items ?? []).map((item) => item.node.id);
+const assert_recalled = (body: { items?: Array<{ node: { id: string } }> }, memory_id: string) => {
+    const ids = (body.items ?? []).map((item) => item.node.id);
+    assert.ok(ids.includes(memory_id), `recall returned ${JSON.stringify(ids)} without the stored memory ${memory_id}`);
+};
 
 test('a memory stored without project_id is found by a recall without project_id', async () => {
     const f = await start();
@@ -84,10 +105,81 @@ test('a memory stored without project_id is found by a recall without project_id
         assert.equal(stored.error, undefined);
         const recalled = await f.call('longmemory_recall', { query: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 });
         assert.equal(recalled.body.project_missing, undefined, 'recall must read the project that ingest wrote to');
-        assert.ok(
-            recalled_ids(recalled.body).includes(stored.body.memory_id),
-            `recall returned ${JSON.stringify(recalled_ids(recalled.body))} without the stored memory ${stored.body.memory_id}`,
-        );
+        assert_recalled(recalled.body, stored.body.memory_id);
+    } finally {
+        await f.close();
+    }
+});
+
+test('LONGMEMORY_PROJECT_ID pins every MCP call to one project', async () => {
+    const f = await start({ mcp_project_id: 'global' });
+    try {
+        const stored = await f.call('longmemory_ingest', { text: 'Release notes are drafted on Thursdays.', source: 'test' });
+        assert.equal(stored.body.project_id, 'global');
+        const recalled = await f.call('longmemory_recall', { query: 'When are release notes drafted?', mode: 'associative', token_budget: 1024 });
+        assert_recalled(recalled.body, stored.body.memory_id);
+        const rest = await f.post('/v1/recall', { text: 'When are release notes drafted?', mode: 'associative', token_budget: 1024 });
+        assert_recalled(rest, stored.body.memory_id);
+        const elsewhere = await f.call('longmemory_ingest', { text: 'A note for another project.', source: 'test', project_id: 'other' });
+        assert.match(elsewhere.error ?? '', /permission denied for project: other/);
+    } finally {
+        await f.close();
+    }
+});
+
+test('the server reads LONGMEMORY_PROJECT_ID', () => {
+    assert.equal(load_server_config({ LONGMEMORY_PROJECT_ID: ' global ' }).mcp_project_id, 'global');
+    assert.equal(load_server_config({}).mcp_project_id, undefined);
+});
+
+// POST /v1/recall without a permission context reads the same default project that a projectless
+// longmemory_ingest writes to, so the HTTP API finds what agents save.
+test('POST /v1/recall without project or permission context finds a memory longmemory_ingest stored without project_id', async () => {
+    const f = await start();
+    try {
+        const stored = await f.call('longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test' });
+        assert.equal(stored.error, undefined);
+        const recalled = await f.post('/v1/recall', { text: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 });
+        assert_recalled(recalled, stored.body.memory_id);
+    } finally {
+        await f.close();
+    }
+});
+
+test('POST /v1/recall without a permission context still finds a memory POST /v1/ingest stored', async () => {
+    const f = await start();
+    try {
+        const stored = await f.post('/v1/ingest', { text: 'The backup job runs nightly at 02:00.' });
+        const recalled = await f.post('/v1/recall', { text: 'When does the backup job run?', mode: 'associative', token_budget: 1024 });
+        assert_recalled(recalled, stored.node.id);
+    } finally {
+        await f.close();
+    }
+});
+
+test('POST /v1/recall with an explicit permission_context reads only the projects it names', async () => {
+    const f = await start();
+    try {
+        const stored = await f.call('longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test' });
+        const query = { text: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 };
+        const other = await f.post('/v1/recall', { ...query, permission_context: { project_ids: ['other'] } });
+        const ids = (other.items ?? []).map((item: { node: { id: string } }) => item.node.id);
+        assert.ok(!ids.includes(stored.body.memory_id), 'a permission_context naming another project must not see the default project');
+        const named = await f.post('/v1/recall', { ...query, permission_context: { project_ids: [stored.body.project_id] } });
+        assert_recalled(named, stored.body.memory_id);
+    } finally {
+        await f.close();
+    }
+});
+
+test('GET /v1/timeline without permission parameters lists a memory longmemory_ingest stored without project_id', async () => {
+    const f = await start();
+    try {
+        const stored = await f.call('longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test' });
+        assert.equal(stored.error, undefined);
+        const timeline = await f.get('/v1/timeline?text=staging%20deploy%20window');
+        assert.ok(JSON.stringify(timeline).includes(stored.body.memory_id),
+            `the timeline must list the memory an agent stored without project_id (${stored.body.memory_id})`);
     } finally {
         await f.close();
     }

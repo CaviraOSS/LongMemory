@@ -16,6 +16,7 @@
 import type { timeline_params } from '../../core/create_memory.js';
 import type { Timeline, TimelineEntry } from '../../core/recall/timeline_builder.js';
 import type { permission_context_input } from '../middleware/errors.js';
+import { default_permission } from './default_permission.js';
 import type { route_handler } from '../app.js';
 import { api_error } from '../middleware/errors.js';
 
@@ -60,7 +61,7 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
         throw new api_error(403, 'identity_mismatch', 'user_id does not match the authenticated identity');
     }
     const narrowed = (personal: boolean): permission_context_input | undefined => {
-        if (!permission_context) return undefined;
+        if (!permission_context) return default_permission(runtime);
         if (!config.control_db_path) return permission_context;
         const memberships = new Set(identity.teams.map((team) => team.team_id));
         return {

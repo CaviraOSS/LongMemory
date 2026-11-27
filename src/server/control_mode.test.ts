@@ -261,3 +261,68 @@ test('/mcp resolves the same token identity', async () => {
     assert.equal(view.auth_mode, 'token');
     await f.close();
 });
+
+const mcp_tool = async (base: string, token: string, name: string, args: Record<string, unknown>) => {
+    const response = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    assert.equal(response.status, 200);
+    const payload = sse_json(await response.text());
+    assert.equal(payload.error, undefined);
+    assert.notEqual(payload.result.isError, true, `${name} failed: ${payload.result.content?.[0]?.text}`);
+    return JSON.parse(payload.result.content[0].text);
+};
+
+const recall_query = { text: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 };
+const timeline_path = '/v1/timeline?text=staging%20deploy%20window';
+
+// Every way another user can read through the HTTP defaults: recall and timeline, in the token's
+// default space and across all of that user's spaces. The memory id must appear in no response.
+const assert_hidden_from = async (base: string, token: string, memory_id: string) => {
+    const reads = {
+        'recall': await post(base, '/v1/recall', recall_query, token),
+        'recall space all': await post(base, '/v1/recall', { ...recall_query, space: 'all' }, token),
+        'timeline': await get(base, timeline_path, token),
+        'timeline space all': await get(base, `${timeline_path}&space=all`, token),
+    };
+    for (const [read, result] of Object.entries(reads)) {
+        assert.equal(result.status, 200, `${read} returned ${result.status}`);
+        assert.ok(!JSON.stringify(result.body).includes(memory_id), `${read} exposed another user's memory ${memory_id}`);
+    }
+};
+
+test('control mode: a projectless longmemory_ingest is read through the HTTP defaults by its owner and by no other user', async () => {
+    const f = await control_fixture({ mcp_http: true });
+    try {
+        const stored = await mcp_tool(f.base, f.tokens.alice, 'longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test' });
+        assert.equal(stored.space, 'personal');
+
+        const recall = await post(f.base, '/v1/recall', recall_query, f.tokens.alice);
+        assert.equal(recall.status, 200);
+        assert.ok(recall.body.data.items.some((item: any) => item.node.id === stored.memory_id), 'the owner must recall the memory without a permission context');
+        const timeline = await get(f.base, timeline_path, f.tokens.alice);
+        assert.equal(timeline.status, 200);
+        assert.ok(timeline.body.data.timeline.entries.some((entry: any) => entry.id === stored.memory_id), 'the owner must see the memory in the timeline without permission parameters');
+
+        await assert_hidden_from(f.base, f.tokens.bob, stored.memory_id);
+    } finally {
+        await f.close();
+    }
+});
+
+test('control mode: a memory stored in an explicit project stays hidden from another user through the HTTP defaults', async () => {
+    const f = await control_fixture({ mcp_http: true });
+    try {
+        const stored = await mcp_tool(f.base, f.tokens.alice, 'longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test', project_id: 'alice-only' });
+        assert.equal(stored.project_id, 'alice-only');
+        await assert_hidden_from(f.base, f.tokens.bob, stored.memory_id);
+        // Naming the project does not help either: the project lives in Alice's personal partition.
+        const named = await post(f.base, '/v1/recall', { ...recall_query, space: 'all', permission_context: { project_ids: ['alice-only'] } }, f.tokens.bob);
+        assert.equal(named.status, 200);
+        assert.ok(!JSON.stringify(named.body).includes(stored.memory_id), 'naming another user\'s project must not expose its memories');
+    } finally {
+        await f.close();
+    }
+});
