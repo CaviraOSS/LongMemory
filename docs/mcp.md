@@ -51,7 +51,8 @@ longmemory serve --db ./longmemory.db --mcp-http
 The endpoint is `http://127.0.0.1:7331/mcp`. REST and MCP share one in-process
 memory engine. When `LONGMEMORY_API_KEY` is set, MCP requires the same bearer
 token or `X-API-Key` as `/v1/*`. `LONGMEMORY_MCP_HTTP=true` also enables it for
-`pnpm serve`.
+`pnpm serve`. `LONGMEMORY_PROJECT_ID` gives every HTTP client one project, as
+`--project` does for stdio; a call that names a different project is rejected.
 
 ## Tools
 
@@ -85,10 +86,11 @@ write tool, requires owner or explicit `manage` ACL, and is blocked by MCP
 read-only mode. Runtime configuration fixes user/team/role/agent/framework
 identity; tool arguments cannot impersonate another configured agent.
 
-Every tool that takes `project_id` resolves an omitted value to the same
-default project: the configured project (`--project`), or else the name of the
-server process's working directory. A `longmemory_ingest` without `project_id`
-is therefore found by a `longmemory_recall` without `project_id`.
+Tools with an optional `project_id` resolve an omitted value to the same
+default project: the configured one (`--project` or `LONGMEMORY_PROJECT_ID`),
+or else the name of the server process's working directory. A
+`longmemory_ingest` without `project_id` is therefore found by a
+`longmemory_recall` without `project_id`.
 
 ## Resources
 
