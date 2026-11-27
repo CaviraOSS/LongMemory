@@ -72,3 +72,24 @@ test('openProject refuses a missing hierarchy without creating worlds', async ()
     assert.equal((await memory.listWorlds()).filter((world) => world.metadata.hierarchy === 'project').length, 0);
     await memory.close();
 });
+
+// Project event ids hash the event and its time, so an identical event in the same millisecond
+// plans the node the first one created. Repeating it must return that node, not fail.
+test('an identical project event in the same millisecond returns the existing node', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'release', name: 'Release' });
+    await manager.createProject({ tenant_id: 'default', project_id: 'release', name: 'Release' });
+    const at = 1_790_000_000_000;
+    for (const kind of ['manual_fact', 'decision'] as const) {
+        const event = { kind, text: `Ship the ${kind} release on Friday.`, topic: `${kind} release day`, at };
+        const first = await manager.ingestProjectEvent('release', event);
+        const status = (await memory.explain(first)).node?.state.status;
+        const repeat = await manager.ingestProjectEvent('release', event);
+        assert.equal(repeat, first, `the repeated ${kind} event should return the node the first one created`);
+        const explanation = await memory.explain(first);
+        assert.equal(explanation.node?.state.status, status, `a repeated ${kind} event must leave its node's status alone`);
+        const self_edges = explanation.outgoing_edges.filter((edge) => edge.to === first).map((edge) => edge.type);
+        assert.deepEqual(self_edges, [], `a repeated ${kind} event must not supersede its own node`);
+    }
+    await memory.close();
+});

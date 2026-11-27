@@ -32,7 +32,7 @@ const event_world: Record<project_event['kind'], project_world_kind> = {
 
 const replace_by_default = new Set<project_event['kind']>(['architecture', 'decision', 'requirement', 'goal', 'constraint', 'task', 'preference', 'convention', 'deployment', 'agent_state', 'code_fact', 'skill', 'asset']);
 
-const event_plan = (project: ProjectWorld, state: project_state, event: project_event, at: number): { plan: HydrographImportPlan; event_id: string; key: string } => {
+const event_plan = (project: ProjectWorld, state: project_state, event: project_event, at: number): { plan: HydrographImportPlan; event_id: string; node_id: string } => {
     const topic = event.topic ?? event.kind;
     const event_id = event.id ?? `project-event:${hash_canonical([project.project_id, event.kind, topic, event.text, at]).slice(0, 24)}`;
     const checksum = event.checksum ?? hash_canonical([event.text, event.metadata ?? {}, event.commit ?? null, event.file_path ?? null]);
@@ -107,7 +107,8 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
         conflict_behavior: (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
     };
     const current = state.current_by_topic.get(`${event.kind}:${topic}`);
-    const should_replace = event.replace_current ?? replace_by_default.has(event.kind);
+    // An identical event in the same millisecond plans the current node itself, which it must not supersede.
+    const should_replace = (event.replace_current ?? replace_by_default.has(event.kind)) && current !== node.id;
     const plan: HydrographImportPlan = {
         connector_id: `project:${project.project_id}`,
         source_type: node.source_type,
@@ -124,16 +125,18 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
         checksum,
         warnings: event.subjective ? ['subjective project inference; not external truth'] : [],
     };
-    return { plan, event_id, key };
+    return { plan, event_id, node_id: node.id };
 };
 
 export async function ingest_project_event(memory: long_memory, project: ProjectWorld, state: project_state, event: project_event): Promise<string> {
     const at = event.at ?? Date.now();
     const built = event_plan(project, state, event, at);
-    const result = await memory.applyImportPlan(built.plan);
-    const explanations = await Promise.all(result.node_ids.map((id) => memory.explain(id)));
-    const imported = explanations.find((item) => item.node?.metadata.project_event_id === built.event_id)?.node;
-    if (!imported) throw new Error(`project event ${built.event_id} did not produce its planned node`);
+    await memory.applyImportPlan(built.plan);
+    // The node id hashes the event and its time, so an identical event in the same millisecond
+    // plans the node the first one created, and the import reuses it instead of creating one.
+    // Look the planned node up by id, not among the nodes this import created.
+    const imported = (await memory.explain(built.node_id)).node;
+    if (imported?.metadata.project_event_id !== built.event_id) throw new Error(`project event ${built.event_id} did not produce its planned node`);
     state.record(imported, event, built.event_id);
     project.updated_at = at;
     return imported.id;
