@@ -19,6 +19,13 @@ import { recall_permission, resolve_project } from '../security/permissions.js';
 import { run_audited_tool } from './common.js';
 import { read_scopes, merge_scoped_recall, per_space_budget, scoped_project } from './read_scope.js';
 
+// A recall ranks every memory in scope, but returns in full only the ones its token-budgeted
+// context includes, so the response grows with the budget, not with the store.
+const context_items = (result: Record<string, any>): Array<Record<string, any>> => {
+    const included = new Set((result.context?.items ?? []).map((node: { id?: string }) => node?.id));
+    return (result.items ?? []).filter((item: { node?: { id?: string } }) => included.has(item.node?.id));
+};
+
 const sanitize_recall = (result: unknown): unknown => {
     if (!result || typeof result !== 'object') return result;
     const value = result as Record<string, any>;
@@ -33,9 +40,11 @@ const sanitize_recall = (result: unknown): unknown => {
         };
     }
     if (Array.isArray(next.items) && next.context && Array.isArray(next.context.items)) {
-        const full_node_ids = new Set(next.items.map((item: Record<string, unknown>) => (item.node as Record<string, unknown> | undefined)?.id).filter(Boolean));
+        const items = context_items(next);
+        const full_node_ids = new Set(items.map((item) => item.node.id));
         next = {
             ...next,
+            items,
             context: {
                 ...next.context,
                 items: next.context.items.map((node: Record<string, unknown>) => full_node_ids.has(node?.id) ? { id: node.id } : node),
@@ -45,20 +54,23 @@ const sanitize_recall = (result: unknown): unknown => {
     return next;
 };
 
-const recall_entry = (space: { id: string; label: string }, result: Record<string, any>) => ({
-    space: space.id,
-    space_label: space.label,
-    project_missing: false,
-    items: (result.items ?? []).map((item: any) => ({ node: { id: item.node.id }, score: item.score })),
-    timeline: result.timeline ?? { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-    context: result.context ?? { text: '' },
-    tokens_used: result.tokens_used ?? 0,
-    budget: result.budget ?? 256,
-    item_count: result.items?.length ?? 0,
-    evidence: result.evidence ?? 0,
-    bundled_items: result.bundled_items ?? 0,
-    within_budget: result.within_budget ?? true,
-});
+const recall_entry = (space: { id: string; label: string }, result: Record<string, any>) => {
+    const items = context_items(result);
+    return {
+        space: space.id,
+        space_label: space.label,
+        project_missing: false,
+        items: items.map((item) => ({ node: { id: item.node.id }, score: item.score })),
+        timeline: result.timeline ?? { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
+        context: result.context ?? { text: '' },
+        tokens_used: result.tokens_used ?? 0,
+        budget: result.budget ?? 256,
+        item_count: items.length,
+        evidence: result.evidence ?? 0,
+        bundled_items: result.bundled_items ?? 0,
+        within_budget: result.within_budget ?? true,
+    };
+};
 
 export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtime): void {
     server.registerTool('longmemory_recall', {

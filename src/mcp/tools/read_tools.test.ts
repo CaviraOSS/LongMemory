@@ -20,6 +20,7 @@ import test from 'node:test';
 import { create_space_catalog, type catalog_identity } from '../../control/space_catalog.js';
 import { control_db } from '../../control/control_db.js';
 import { mcp_runtime } from '../runtime.js';
+import { register_ingest_tool } from './ingest.js';
 import { register_recall_tool } from './recall.js';
 import { register_project_context_tool } from './project_context.js';
 import { register_match_skills_tool } from './match_skills.js';
@@ -240,4 +241,23 @@ test('a viewer can call every read tool without writing', async () => {
     assert.ok(results.every((result) => result.project_missing === true));
     assert.equal((await runtime.memory.listWorlds()).filter((world) => world.metadata.hierarchy === 'project').length, 0);
     await f.close();
+});
+
+test('recall returns in full only the memories its budgeted context includes', async () => {
+    const runtime = new mcp_runtime({ user_id: 'agent', project_id: 'demo' });
+    const { server, tools } = capture_server();
+    register_ingest_tool(server, runtime);
+    register_recall_tool(server, runtime);
+    const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
+    const recall = tools.find((tool) => tool.name === 'longmemory_recall')!.handler;
+    for (let index = 0; index < 40; index++) {
+        await ingest({ text: `Deploy checklist step ${index}: verify release artifact ${index} before tagging.`, source: 'test' });
+    }
+
+    const result = parse(await recall({ query: 'deploy checklist release artifact', mode: 'associative', token_budget: 128 }));
+    const context_ids = result.context.items.map((node: { id: string }) => node.id);
+    const item_ids = result.items.map((item: { node: { id: string } }) => item.node.id);
+    assert.ok(context_ids.length > 0 && context_ids.length < 40, `a 128-token budget should fit a few memories, not ${context_ids.length}`);
+    assert.deepEqual([...item_ids].sort(), [...context_ids].sort(), 'the response must carry exactly the memories in its context');
+    await runtime.close();
 });
