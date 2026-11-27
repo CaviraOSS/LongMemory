@@ -85,6 +85,11 @@ write tool, requires owner or explicit `manage` ACL, and is blocked by MCP
 read-only mode. Runtime configuration fixes user/team/role/agent/framework
 identity; tool arguments cannot impersonate another configured agent.
 
+Every tool that takes `project_id` resolves an omitted value to the same
+default project: the configured project (`--project`), or else the name of the
+server process's working directory. A `longmemory_ingest` without `project_id`
+is therefore found by a `longmemory_recall` without `project_id`.
+
 ## Resources
 
 - `longmemory://projects`
