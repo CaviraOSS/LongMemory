@@ -85,3 +85,10 @@ export function select_diverse<T>(items: readonly T[], options: diversity_option
     }
     return selected;
 }
+
+// Diversifies only the first `depth` items and keeps the rest in their given order, so the
+// work stays at depth² similarity calls however many memories were ranked.
+export function select_diverse_head<T>(items: readonly T[], depth: number, options: diversity_options<T>): T[] {
+    const head = items.slice(0, Math.max(0, depth));
+    return [...select_diverse(head, options), ...items.slice(head.length)];
+}
