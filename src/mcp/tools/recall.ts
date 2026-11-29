@@ -17,7 +17,7 @@ import type { mcp_runtime } from '../runtime.js';
 import { recall_schema } from '../schemas/tool_schemas.js';
 import { recall_permission, resolve_project } from '../security/permissions.js';
 import { includes_vectors, run_audited_tool } from './common.js';
-import { read_scopes, merge_scoped_recall, per_space_budget, scoped_project, type recall_item } from './read_scope.js';
+import { empty_recall, read_scopes, merge_scoped_recall, per_space_budget, scoped_project, type recall_item } from './read_scope.js';
 import { build_context_packet, type AssociativeRecallResult, type GroundedRecallResult, type HistoricalRecallResult, type StrictRecallResult, type TimelineEntry } from '../../core/recall/index.js';
 import type { HydroNode } from '../../core/types/hydro_node.js';
 
@@ -26,19 +26,6 @@ type recall_result = ranked_recall | HistoricalRecallResult;
 // A memory as a ranked recall mode returns it; historical recall returns a timeline instead.
 type ranked_item = ranked_recall['items'][number];
 type trace_candidate = ranked_recall['trace']['candidates'][number];
-
-// The reply body of a space that has no project or whose recall failed.
-const empty_recall = (budget: number) => ({
-    items: [],
-    timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-    context: { text: '' },
-    tokens_used: 0,
-    budget,
-    item_count: 0,
-    evidence: 0,
-    bundled_items: 0,
-    within_budget: true,
-});
 
 // A recall ranks every memory in scope, but returns only the ones its token-budgeted context
 // includes, and those as ids and scores: their text is already in context.text, and

@@ -244,22 +244,25 @@ test('a viewer can call every read tool without writing', async () => {
     await f.close();
 });
 
-// An in-memory runtime for project demo with the ingest and recall tools registered.
-const recall_runtime = () => {
-    const runtime = new mcp_runtime({ user_id: 'agent', project_id: 'demo' });
+// The ingest and recall tools registered on a runtime, by default an in-memory one for project demo.
+const recall_runtime = (runtime = new mcp_runtime({ user_id: 'agent', project_id: 'demo' })) => {
     const { server, tools } = capture_server();
     register_ingest_tool(server, runtime);
     register_recall_tool(server, runtime);
     const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
     const recall = tools.find((tool) => tool.name === 'longmemory_recall')!.handler;
-    return { runtime, ingest, recall };
+    // Stores the numbered checklist steps from up to, but not including, to.
+    const ingest_steps = async (from: number, to: number) => {
+        for (let index = from; index < to; index++) {
+            await ingest({ text: `Deploy checklist step ${index}: verify release artifact ${index} before tagging.`, source: 'test' });
+        }
+    };
+    return { runtime, ingest, recall, ingest_steps };
 };
 
 test('recall returns only the ids and scores of the memories its budgeted context includes', async () => {
-    const { runtime, ingest, recall } = recall_runtime();
-    for (let index = 0; index < 40; index++) {
-        await ingest({ text: `Deploy checklist step ${index}: verify release artifact ${index} before tagging.`, source: 'test' });
-    }
+    const { runtime, recall, ingest_steps } = recall_runtime();
+    await ingest_steps(0, 40);
 
     const result = parse(await recall({ query: 'deploy checklist release artifact', mode: 'associative', token_budget: 128 }));
     const context_ids = result.context.items.map((node: { id: string }) => node.id);
@@ -321,10 +324,8 @@ test('world-grounded recall keeps each memory\'s grounding fields but not its re
 });
 
 test('recall with include_vectors returns the full records, vectors included, of the memories its context includes', async () => {
-    const { runtime, ingest, recall } = recall_runtime();
-    for (let index = 0; index < 40; index++) {
-        await ingest({ text: `Deploy checklist step ${index}: verify release artifact ${index} before tagging.`, source: 'test' });
-    }
+    const { runtime, recall, ingest_steps } = recall_runtime();
+    await ingest_steps(0, 40);
 
     for (const mode of ['strict', 'associative']) {
         const result = parse(await recall({ query: 'deploy checklist release artifact', mode, token_budget: 128, include_vectors: true }));
@@ -343,12 +344,7 @@ test('recall with include_vectors returns the full records, vectors included, of
 
 test('recall with space all and include_vectors returns full records from each space', async () => {
     const f = fixture();
-    const runtime = f.runtime();
-    const { server, tools } = capture_server();
-    register_ingest_tool(server, runtime);
-    register_recall_tool(server, runtime);
-    const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
-    const recall = tools.find((tool) => tool.name === 'longmemory_recall')!.handler;
+    const { ingest, recall } = recall_runtime(f.runtime());
     await ingest({ project_id: 'release', text: 'Deploy checklist: verify the release artifact before tagging.', source: 'test', space: 'personal' });
 
     const result = parse(await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'strict', space: 'all', token_budget: 512, include_vectors: true }));
@@ -362,13 +358,12 @@ test('recall with space all and include_vectors returns full records from each s
 });
 
 test('recall trace lists only the candidates its context includes, so the reply grows with the budget, not the store', async () => {
-    const { runtime, ingest, recall } = recall_runtime();
+    const { runtime, recall, ingest_steps } = recall_runtime();
     const reply_sizes: number[] = [];
     let stored = 0;
     for (const store_size of [20, 120]) {
-        for (; stored < store_size; stored++) {
-            await ingest({ text: `Deploy checklist step ${stored}: verify release artifact ${stored} before tagging.`, source: 'test' });
-        }
+        await ingest_steps(stored, store_size);
+        stored = store_size;
         for (const mode of ['strict', 'associative']) {
             const text = (await recall({ query: 'deploy checklist release artifact', mode, token_budget: 128 })).content[0].text;
             const result = JSON.parse(text);
@@ -393,13 +388,12 @@ test('world-grounded recall trace lists only the candidates its context includes
 });
 
 test('historical recall returns a timeline bounded by the budget, as ids and small fields', async () => {
-    const { runtime, ingest, recall } = recall_runtime();
+    const { runtime, recall, ingest_steps } = recall_runtime();
     const reply_sizes: number[] = [];
     let stored = 0;
     for (const store_size of [20, 120]) {
-        for (; stored < store_size; stored++) {
-            await ingest({ text: `Deploy checklist step ${stored}: verify release artifact ${stored} before tagging.`, source: 'test' });
-        }
+        await ingest_steps(stored, store_size);
+        stored = store_size;
         const text = (await recall({ query: 'deploy checklist release artifact', mode: 'historical', token_budget: 128 })).content[0].text;
         const result = JSON.parse(text);
         reply_sizes.push(text.length);

@@ -25,12 +25,10 @@ export * from './config.js';
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
     const config = load_server_config();
     const app = create_long_memory_app({ config });
-    let closing: Promise<void> | undefined;
-    const close_app = () => (closing ??= app.close());
     const server = createServer(app.handler).listen(config.port, config.host, () => {
         console.log(`longmemory server listening on http://${config.host}:${config.port}`);
     });
-    server.on('close', () => void close_app());
+    server.on('close', () => void app.close());
     // A stop signal closes the server and the memory engine, which compacts the sketch operation
     // log, then exits: a request still waiting out an embedding retry must not keep the process
     // alive, and without the handler the signal would end the process before the store is closed.
@@ -38,7 +36,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
         process.once(signal, () => {
             server.close();
             server.closeAllConnections();
-            close_app().then(() => process.exit(0), (error: unknown) => {
+            app.close().then(() => process.exit(0), (error: unknown) => {
                 console.error(error);
                 process.exit(1);
             });
