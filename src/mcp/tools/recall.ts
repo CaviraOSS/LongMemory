@@ -16,61 +16,114 @@ import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/serv
 import type { mcp_runtime } from '../runtime.js';
 import { recall_schema } from '../schemas/tool_schemas.js';
 import { recall_permission, resolve_project } from '../security/permissions.js';
-import { run_audited_tool } from './common.js';
-import { read_scopes, merge_scoped_recall, per_space_budget, scoped_project } from './read_scope.js';
+import { includes_vectors, run_audited_tool } from './common.js';
+import { read_scopes, merge_scoped_recall, per_space_budget, scoped_project, type recall_item } from './read_scope.js';
+import { build_context_packet, type AssociativeRecallResult, type GroundedRecallResult, type HistoricalRecallResult, type StrictRecallResult, type TimelineEntry } from '../../core/recall/index.js';
+import type { HydroNode } from '../../core/types/hydro_node.js';
 
-// A recall ranks every memory in scope, but returns in full only the ones its token-budgeted
-// context includes, so the response grows with the budget, not with the store.
-const context_items = (result: Record<string, any>): Array<Record<string, any>> => {
-    const included = new Set((result.context?.items ?? []).map((node: { id?: string }) => node?.id));
-    return (result.items ?? []).filter((item: { node?: { id?: string } }) => included.has(item.node?.id));
+type ranked_recall = StrictRecallResult | AssociativeRecallResult | GroundedRecallResult;
+type recall_result = ranked_recall | HistoricalRecallResult;
+// A memory as a ranked recall mode returns it; historical recall returns a timeline instead.
+type ranked_item = ranked_recall['items'][number];
+type trace_candidate = ranked_recall['trace']['candidates'][number];
+
+// The reply body of a space that has no project or whose recall failed.
+const empty_recall = (budget: number) => ({
+    items: [],
+    timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
+    context: { text: '' },
+    tokens_used: 0,
+    budget,
+    item_count: 0,
+    evidence: 0,
+    bundled_items: 0,
+    within_budget: true,
+});
+
+// A recall ranks every memory in scope, but returns only the ones its token-budgeted context
+// includes, and those as ids and scores: their text is already in context.text, and
+// longmemory_explain returns a full record. The response grows with the budget, not with the
+// store or the size of a record. A caller that asks for vectors gets the full records, since
+// that is where the vectors are.
+const reply_item = (item: ranked_item, full_records: boolean): recall_item => {
+    if ('grounding_score' in item) {
+        const score = item.grounding_score;
+        return full_records
+            ? { ...item, score }
+            : { node: { id: item.node.id }, score, fact_ref: item.fact_ref, freshness: item.freshness, reconciliation: item.reconciliation };
+    }
+    return full_records ? item : { node: { id: item.node.id }, score: item.score };
 };
 
-const sanitize_recall = (result: unknown): unknown => {
-    if (!result || typeof result !== 'object') return result;
-    const value = result as Record<string, any>;
-    let next = value;
-    if (next.trace && typeof next.trace === 'object' && Array.isArray(next.trace.candidates)) {
-        next = {
-            ...next,
-            trace: {
-                ...next.trace,
-                candidates: next.trace.candidates.filter((candidate: Record<string, unknown>) => candidate.accepted === true || candidate.included === true),
-            },
-        };
-    }
-    if (Array.isArray(next.items) && next.context && Array.isArray(next.context.items)) {
-        const items = context_items(next);
-        const full_node_ids = new Set(items.map((item) => item.node.id));
-        next = {
-            ...next,
-            items,
-            context: {
-                ...next.context,
-                items: next.context.items.map((node: Record<string, unknown>) => full_node_ids.has(node?.id) ? { id: node.id } : node),
-            },
-        };
-    }
-    return next;
+const context_items = (items: readonly ranked_item[], included: ReadonlySet<string>, full_records: boolean): recall_item[] =>
+    items.filter((item) => included.has(item.node.id)).map((item) => reply_item(item, full_records));
+
+// The trace explains the memories the reply returns: it keeps the context's candidates and
+// counts the rest, which the trace's retrieved, accepted and rejected totals already summarize.
+const context_trace = <trace extends { candidates: readonly trace_candidate[] }>(trace: trace, included: ReadonlySet<string>) => {
+    const candidates = trace.candidates.filter((candidate) => included.has('memory_id' in candidate ? candidate.memory_id : candidate.id));
+    return { ...trace, candidates, omitted_candidates: trace.candidates.length - candidates.length };
 };
 
-const recall_entry = (space: { id: string; label: string }, result: Record<string, any>) => {
-    const items = context_items(result);
+const shape_ranked = (result: ranked_recall, full_records: boolean) => {
+    const included = new Set(result.context.items.map((node) => node.id));
     return {
-        space: space.id,
-        space_label: space.label,
-        project_missing: false,
-        items: items.map((item) => ({ node: { id: item.node.id }, score: item.score })),
-        timeline: result.timeline ?? { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-        context: result.context ?? { text: '' },
-        tokens_used: result.tokens_used ?? 0,
-        budget: result.budget ?? 256,
-        item_count: items.length,
-        evidence: result.evidence ?? 0,
-        bundled_items: result.bundled_items ?? 0,
-        within_budget: result.within_budget ?? true,
+        ...result,
+        trace: context_trace(result.trace, included),
+        items: context_items(result.items, included, full_records),
+        context: { ...result.context, items: result.context.items.map((node) => ({ id: node.id })) },
     };
 };
+
+// Historical recall returns every relevant version of every memory, so the reply keeps only the
+// versions that fit the token budget, ranking those valid or believed at the query time, then the
+// current ones, then the most recently recorded. Entries keep their ids, times and labels; their
+// records come only with vectors.
+const query_rank = (entry: TimelineEntry) => Number(entry.valid_at_query || entry.believed_at_query) * 2 + Number(entry.is_current);
+
+const shape_historical = (result: HistoricalRecallResult, budget: number, full_records: boolean) => {
+    const { timeline, trace } = result;
+    const ranked = [...timeline.entries].sort((a, b) => query_rank(b) - query_rank(a) || b.recorded_at - a.recorded_at);
+    const context = build_context_packet(ranked, budget, { query_terms: trace.intent.terms });
+    const included = new Set(context.items.map((node) => node.id));
+    const kept = timeline.entries.filter((entry) => included.has(entry.id));
+    const entries = full_records ? kept : kept.map(({ node: _node, ...entry }) => entry);
+    const nodes = (list: readonly HydroNode[]) => list.filter((node) => included.has(node.id)).map((node) => full_records ? node : { id: node.id });
+    const chains = timeline.chains
+        .map((chain) => ({ ...chain, ordered: chain.ordered.filter((id) => included.has(id)) }))
+        .filter((chain) => chain.ordered.length > 0);
+    return {
+        items: kept.map((entry) => full_records ? { node: entry.node } : { node: { id: entry.id } }),
+        timeline: {
+            entries,
+            chains,
+            world_truth_at_time: nodes(timeline.world_truth_at_time),
+            agent_belief_at_time: nodes(timeline.agent_belief_at_time),
+            current_truth: nodes(timeline.current_truth),
+        },
+        context: { ...context, items: context.items.map((node) => ({ id: node.id })) },
+        tokens_used: context.tokens_used,
+        budget,
+        item_count: kept.length,
+        bundled_items: context.bundled_items,
+        within_budget: context.within_budget,
+        trace: { ...trace, chains, entries: kept.map((entry) => entry.id), omitted_entries: timeline.entries.length - kept.length },
+    };
+};
+
+// The reply body of one space's recall, the same for a single-space and an all-spaces recall.
+const shape_recall = (result: recall_result, budget: number, full_records: boolean) =>
+    'timeline' in result ? shape_historical(result, budget, full_records) : shape_ranked(result, full_records);
+
+// An all-spaces entry: the space's reply body, with the fields a ranked body lacks defaulted.
+const recall_entry = (space: { id: string; label: string }, body: ReturnType<typeof shape_recall>) => ({
+    ...empty_recall(256),
+    ...body,
+    space: space.id,
+    space_label: space.label,
+    project_missing: false,
+    item_count: body.items.length,
+});
 
 export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtime): void {
     server.registerTool('longmemory_recall', {
@@ -80,6 +133,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
     }, async (input) => run_audited_tool(runtime, 'longmemory_recall', input, async () => {
         const scopes = read_scopes(runtime, input.space);
         const budget = input.token_budget ?? 256;
+        const full_records = includes_vectors(input);
         if (scopes === 'all') {
             const scoped_budget = per_space_budget(budget, runtime.spaces.length);
             const results = [];
@@ -89,20 +143,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
                     const project_id = child.resolve_project_id(resolve_project(child.access, input.project_id));
                     const project = await scoped_project(child, project_id);
                     if (project === null) {
-                        results.push({
-                            space: space.id,
-                            space_label: space.label,
-                            project_missing: true,
-                            items: [],
-                            timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-                            context: { text: '' },
-                            tokens_used: 0,
-                            budget: scoped_budget,
-                            item_count: 0,
-                            evidence: 0,
-                            bundled_items: 0,
-                            within_budget: true,
-                        });
+                        results.push({ space: space.id, space_label: space.label, project_missing: true, ...empty_recall(scoped_budget) });
                         continue;
                     }
                     const world_id = project.getProject(project_id).root_world_id;
@@ -113,7 +154,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
                         world_id,
                         permission_context: recall_permission(child.access, input.user_id, project_id),
                     });
-                    results.push(recall_entry(space, result as Record<string, any>));
+                    results.push(recall_entry(space, shape_recall(result, scoped_budget, full_records)));
                 } catch (error) {
                     // One inaccessible or damaged partition must not hide the other spaces' results.
                     results.push({
@@ -121,15 +162,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
                         space_label: space.label,
                         project_missing: false,
                         error: error instanceof Error ? error.message : String(error),
-                        items: [],
-                        timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-                        context: { text: '' },
-                        tokens_used: 0,
-                        budget: scoped_budget,
-                        item_count: 0,
-                        evidence: 0,
-                        bundled_items: 0,
-                        within_budget: true,
+                        ...empty_recall(scoped_budget),
                     });
                 }
             }
@@ -141,21 +174,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
         const project_id = child.resolve_project_id(resolve_project(child.access, input.project_id));
         const project = await scoped_project(child, project_id);
         if (project === null) {
-            return {
-                project_id,
-                space: space.id,
-                space_label: space.label,
-                project_missing: true,
-                items: [],
-                timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-                context: { text: '' },
-                tokens_used: 0,
-                budget,
-                item_count: 0,
-                evidence: 0,
-                bundled_items: 0,
-                within_budget: true,
-            };
+            return { project_id, space: space.id, space_label: space.label, project_missing: true, ...empty_recall(budget) };
         }
 
         const world_id = project.getProject(project_id).root_world_id;
@@ -167,7 +186,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
             permission_context: recall_permission(child.access, input.user_id, project_id),
         });
         return {
-            ...(sanitize_recall(result) as Record<string, unknown>),
+            ...shape_recall(result, budget, full_records),
             space: space.id,
             space_label: space.label,
         };

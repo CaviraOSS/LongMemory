@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { create_space_catalog, type catalog_identity } from '../../control/space_catalog.js';
 import { control_db } from '../../control/control_db.js';
+import { project_permission } from '../../core/project/project_world.js';
 import { mcp_runtime } from '../runtime.js';
 import { register_ingest_tool } from './ingest.js';
 import { register_recall_tool } from './recall.js';
@@ -243,13 +244,19 @@ test('a viewer can call every read tool without writing', async () => {
     await f.close();
 });
 
-test('recall returns in full only the memories its budgeted context includes', async () => {
+// An in-memory runtime for project demo with the ingest and recall tools registered.
+const recall_runtime = () => {
     const runtime = new mcp_runtime({ user_id: 'agent', project_id: 'demo' });
     const { server, tools } = capture_server();
     register_ingest_tool(server, runtime);
     register_recall_tool(server, runtime);
     const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
     const recall = tools.find((tool) => tool.name === 'longmemory_recall')!.handler;
+    return { runtime, ingest, recall };
+};
+
+test('recall returns only the ids and scores of the memories its budgeted context includes', async () => {
+    const { runtime, ingest, recall } = recall_runtime();
     for (let index = 0; index < 40; index++) {
         await ingest({ text: `Deploy checklist step ${index}: verify release artifact ${index} before tagging.`, source: 'test' });
     }
@@ -259,5 +266,163 @@ test('recall returns in full only the memories its budgeted context includes', a
     const item_ids = result.items.map((item: { node: { id: string } }) => item.node.id);
     assert.ok(context_ids.length > 0 && context_ids.length < 40, `a 128-token budget should fit a few memories, not ${context_ids.length}`);
     assert.deepEqual([...item_ids].sort(), [...context_ids].sort(), 'the response must carry exactly the memories in its context');
+    for (const item of result.items) {
+        assert.deepEqual(Object.keys(item).sort(), ['node', 'score'], 'an item carries its id and score, not the full record');
+        assert.deepEqual(Object.keys(item.node), ['id']);
+    }
+    for (const node of result.context.items) {
+        assert.deepEqual(Object.keys(node), ['id'], 'context.text already carries the text of each context memory');
+    }
+    await runtime.close();
+});
+
+// A project with an external fact and an agent belief grounded on it, so world_grounded recall
+// has a memory to accept. MCP ingest writes only exocortex facts, hence the direct ingests.
+const grounded_runtime = async () => {
+    const { runtime, ingest, recall } = recall_runtime();
+    await ingest({ text: 'The release artifact is verified before tagging.', source: 'test' });
+    const world_id = (await runtime.project('demo')).getProject('demo').root_world_id;
+    const source_permission = project_permission('demo');
+    await runtime.memory.ingest({
+        user_id: 'agent', text: 'The release artifact is signed before tagging.', world_id, external: true,
+        source: { id: 'ci', kind: 'api', reliability: 0.9 }, grounding_ref: 'fact:release-signing', contract: { source_permission },
+    });
+    const belief = await runtime.memory.ingest({
+        user_id: 'agent', text: 'I believe the release artifact is signed before tagging.', world_id,
+        grounding_ref: 'fact:release-signing', contract: { source_permission },
+    });
+    return { runtime, recall, belief_id: belief.node.id };
+};
+
+test('every ranked recall mode returns the score of each memory its context includes', async () => {
+    const { runtime, recall } = await grounded_runtime();
+    for (const mode of ['strict', 'associative', 'world_grounded']) {
+        const result = parse(await recall({ query: 'release artifact signed', mode, token_budget: 256 }));
+        assert.ok(result.items.length > 0, `${mode} recall should return the fixture's memories`);
+        for (const item of result.items) {
+            assert.equal(typeof item.score, 'number', `${mode} recall dropped the score of ${item.node.id}`);
+        }
+    }
+    await runtime.close();
+});
+
+test('world-grounded recall keeps each memory\'s grounding fields but not its record', async () => {
+    const { runtime, recall, belief_id } = await grounded_runtime();
+    const result = parse(await recall({ query: 'release artifact signed', mode: 'world_grounded', token_budget: 256 }));
+    const belief = result.items.find((item: { node: { id: string } }) => item.node.id === belief_id);
+    assert.ok(belief, 'the grounded belief should be in the context');
+    assert.deepEqual(Object.keys(belief).sort(), ['fact_ref', 'freshness', 'node', 'reconciliation', 'score']);
+    assert.deepEqual(Object.keys(belief.node), ['id'], 'context.text already carries the belief, so its record is left out');
+    assert.equal(belief.fact_ref, 'fact:release-signing');
+    assert.equal(belief.reconciliation, 'confirmed');
+    const candidate = result.trace.candidates.find((entry: { memory_id: string }) => entry.memory_id === belief_id);
+    assert.equal(belief.score, candidate.grounding_score, 'in world_grounded mode the score is the grounding score');
+    await runtime.close();
+});
+
+test('recall with include_vectors returns the full records, vectors included, of the memories its context includes', async () => {
+    const { runtime, ingest, recall } = recall_runtime();
+    for (let index = 0; index < 40; index++) {
+        await ingest({ text: `Deploy checklist step ${index}: verify release artifact ${index} before tagging.`, source: 'test' });
+    }
+
+    for (const mode of ['strict', 'associative']) {
+        const result = parse(await recall({ query: 'deploy checklist release artifact', mode, token_budget: 128, include_vectors: true }));
+        const context_ids = result.context.items.map((node: { id: string }) => node.id);
+        const item_ids = result.items.map((item: { node: { id: string } }) => item.node.id);
+        assert.ok(context_ids.length > 0 && context_ids.length < 40, `${mode}: a 128-token budget should fit a few memories, not ${context_ids.length}`);
+        assert.deepEqual([...item_ids].sort(), [...context_ids].sort(), `${mode}: the response must carry exactly the memories in its context`);
+        for (const item of result.items) {
+            assert.equal(typeof item.node.content?.raw, 'string', `${mode}: include_vectors should return the full record of ${item.node.id}`);
+            assert.ok(Array.isArray(item.node.vectors?.semantic) && item.node.vectors.semantic.length > 0, `${mode}: the record of ${item.node.id} should carry its vectors`);
+            assert.equal(typeof item.score, 'number');
+        }
+    }
+    await runtime.close();
+});
+
+test('recall with space all and include_vectors returns full records from each space', async () => {
+    const f = fixture();
+    const runtime = f.runtime();
+    const { server, tools } = capture_server();
+    register_ingest_tool(server, runtime);
+    register_recall_tool(server, runtime);
+    const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
+    const recall = tools.find((tool) => tool.name === 'longmemory_recall')!.handler;
+    await ingest({ project_id: 'release', text: 'Deploy checklist: verify the release artifact before tagging.', source: 'test', space: 'personal' });
+
+    const result = parse(await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'strict', space: 'all', token_budget: 512, include_vectors: true }));
+    assert.ok(result.items.length > 0, 'the personal space memory should be recalled');
+    for (const item of result.items) {
+        assert.ok(Array.isArray(item.node.vectors?.semantic) && item.node.vectors.semantic.length > 0, `the record of ${item.node.id} should carry its vectors`);
+    }
+    const compact = parse(await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'strict', space: 'all', token_budget: 512 }));
+    for (const item of compact.items) assert.deepEqual(Object.keys(item.node), ['id'], 'without include_vectors items stay ids and scores');
+    await f.close();
+});
+
+test('recall trace lists only the candidates its context includes, so the reply grows with the budget, not the store', async () => {
+    const { runtime, ingest, recall } = recall_runtime();
+    const reply_sizes: number[] = [];
+    let stored = 0;
+    for (const store_size of [20, 120]) {
+        for (; stored < store_size; stored++) {
+            await ingest({ text: `Deploy checklist step ${stored}: verify release artifact ${stored} before tagging.`, source: 'test' });
+        }
+        for (const mode of ['strict', 'associative']) {
+            const text = (await recall({ query: 'deploy checklist release artifact', mode, token_budget: 128 })).content[0].text;
+            const result = JSON.parse(text);
+            const context_ids = result.context.items.map((node: { id: string }) => node.id).sort();
+            const trace_ids = result.trace.candidates.map((candidate: { id: string }) => candidate.id).sort();
+            assert.deepEqual(trace_ids, context_ids, `${mode} trace over ${store_size} memories must list only the context's candidates`);
+            assert.equal(result.trace.omitted_candidates, result.trace.retrieved - context_ids.length, `${mode}: the trace should count the candidates it leaves out`);
+            if (mode === 'strict') reply_sizes.push(text.length);
+        }
+    }
+    // Six times the memories may change which ids fill the context, not how many.
+    assert.ok(reply_sizes[1] < reply_sizes[0] * 1.5, `strict reply grew from ${reply_sizes[0]} to ${reply_sizes[1]} characters with the store`);
+    await runtime.close();
+});
+
+test('world-grounded recall trace lists only the candidates its context includes', async () => {
+    const { runtime, recall, belief_id } = await grounded_runtime();
+    const result = parse(await recall({ query: 'release artifact signed', mode: 'world_grounded', token_budget: 256 }));
+    assert.deepEqual(result.trace.candidates.map((candidate: { memory_id: string }) => candidate.memory_id), [belief_id]);
+    assert.equal(result.trace.omitted_candidates, 0);
+    await runtime.close();
+});
+
+test('historical recall returns a timeline bounded by the budget, as ids and small fields', async () => {
+    const { runtime, ingest, recall } = recall_runtime();
+    const reply_sizes: number[] = [];
+    let stored = 0;
+    for (const store_size of [20, 120]) {
+        for (; stored < store_size; stored++) {
+            await ingest({ text: `Deploy checklist step ${stored}: verify release artifact ${stored} before tagging.`, source: 'test' });
+        }
+        const text = (await recall({ query: 'deploy checklist release artifact', mode: 'historical', token_budget: 128 })).content[0].text;
+        const result = JSON.parse(text);
+        reply_sizes.push(text.length);
+        const context_ids = result.context.items.map((node: { id: string }) => node.id).sort();
+        assert.ok(context_ids.length > 0 && context_ids.length < store_size, `a 128-token budget should fit a few of ${store_size} memories, not ${context_ids.length}`);
+        assert.deepEqual(result.timeline.entries.map((entry: { id: string }) => entry.id).sort(), context_ids, 'the timeline must carry exactly the memories in its context');
+        assert.deepEqual(result.items.map((item: { node: { id: string } }) => item.node.id).sort(), context_ids);
+        for (const entry of result.timeline.entries) {
+            assert.equal(entry.node, undefined, 'a timeline entry carries its id, times and labels, not the full record');
+            assert.equal(typeof entry.recorded_at, 'number');
+            assert.equal(typeof entry.status, 'string');
+        }
+        for (const view of ['current_truth', 'world_truth_at_time', 'agent_belief_at_time']) {
+            for (const node of result.timeline[view]) assert.deepEqual(Object.keys(node), ['id'], `${view} lists ids, not records`);
+        }
+        assert.equal(result.trace.omitted_entries, result.trace.relevant - context_ids.length, 'the trace should count the entries it leaves out');
+    }
+    assert.ok(reply_sizes[1] < reply_sizes[0] * 1.5, `historical reply grew from ${reply_sizes[0]} to ${reply_sizes[1]} characters with the store`);
+
+    const full = parse(await recall({ query: 'deploy checklist release artifact', mode: 'historical', token_budget: 128, include_vectors: true }));
+    assert.ok(full.timeline.entries.length > 0);
+    for (const entry of full.timeline.entries) {
+        assert.ok(Array.isArray(entry.node?.vectors?.semantic) && entry.node.vectors.semantic.length > 0, `include_vectors should return the record of ${entry.id}`);
+    }
     await runtime.close();
 });

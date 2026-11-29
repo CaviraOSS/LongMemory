@@ -15,6 +15,7 @@
 import type { mcp_runtime } from '../runtime.js';
 import type { project_memory } from '../../core/project/project_memory.js';
 import type { space_descriptor } from '../../control/space_catalog.js';
+import type { Reconciliation } from '../../core/recall/grounding_trace.js';
 
 export function read_scopes(runtime: mcp_runtime, requested?: string): space_descriptor[] | 'all' {
     return runtime.read_scopes(requested);
@@ -34,12 +35,23 @@ export function per_space_budget(budget: number, space_count: number): number {
     return space_count > 0 ? Math.max(64, Math.floor(budget / space_count)) : budget;
 }
 
+// A recalled memory as recall replies carry it: its id and score, not the full record. In
+// world_grounded mode the score is the grounding score, and the item also names the fact that
+// grounds the memory, how fresh that fact is and whether it confirms the memory.
+export type recall_item = {
+    node: { id: string };
+    score?: number;
+    fact_ref?: string;
+    freshness?: number;
+    reconciliation?: Reconciliation;
+};
+
 type scoped_recall_entry = {
     space: string;
     space_label: string;
     project_missing: boolean;
     error?: string;
-    items?: Array<{ node: { id: string }; score?: number }>;
+    items?: recall_item[];
     timeline?: {
         entries?: Array<{ id: string; recorded_at: number }>;
         current_truth?: unknown[];
@@ -58,7 +70,7 @@ type scoped_recall_entry = {
 type merged_recall = {
     space: 'all';
     spaces: Array<{ space: string; space_label: string; project_missing: boolean; error?: string }>;
-    items: Array<{ node: { id: string }; score?: number }>;
+    items: recall_item[];
     timeline: {
         entries: Array<{ id: string; recorded_at: number }>;
         current_truth: unknown[];
@@ -91,7 +103,7 @@ export function merge_scoped_recall(results: scoped_recall_entry[], budget: numb
         };
     }
 
-    const items_map = new Map<string, { node: { id: string }; score?: number }>();
+    const items_map = new Map<string, recall_item>();
     const timeline_entries_map = new Map<string, { id: string; recorded_at: number }>();
 
     let total_tokens_used = 0;
