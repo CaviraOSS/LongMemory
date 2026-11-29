@@ -63,6 +63,8 @@ export type long_memory_app = {
     config: server_config;
     metrics: local_runtime_metrics;
     catalog: space_catalog;
+    // Closes the catalog and, when the app created it, the memory engine. Later calls return the
+    // first call's promise, so a stop signal and the HTTP server's close event can both call it.
     close(): Promise<void>;
 };
 
@@ -222,10 +224,11 @@ export function create_long_memory_app(options: server_options = {}): long_memor
             release();
         }
     };
-    const close = async () => {
+    let closing: Promise<void> | undefined;
+    const close = () => (closing ??= (async () => {
         await catalog.close();
         if (owns_memory) await memory.close();
-    };
+    })());
     return { handler, memory, config, metrics, catalog, close };
 }
 

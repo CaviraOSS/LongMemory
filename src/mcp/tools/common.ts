@@ -32,7 +32,7 @@ const include_vectors_by_default = (env: NodeJS.ProcessEnv = process.env) => {
 export const includes_vectors = (input: Record<string, unknown>): boolean =>
     typeof input.include_vectors === 'boolean' ? input.include_vectors : include_vectors_by_default();
 
-export const json_tool_result = (value: unknown, include_vectors = include_vectors_by_default()): call_tool_result => {
+export const json_tool_result = (value: unknown, include_vectors: boolean): call_tool_result => {
     const text = JSON.stringify(value, include_vectors ? undefined : strip_vectors_replacer);
     // No tool declares an outputSchema, so structuredContent would only ever be an
     // unvalidated duplicate of content[].text; omit it rather than double every response.

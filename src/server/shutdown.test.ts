@@ -42,22 +42,33 @@ const pending_operations = (db_path: string): number => {
     }
 };
 
-test('SIGTERM closes the store, so the sketch operation log is compacted', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'longmemory-shutdown-'));
+// Starts the server entry point on a new database in directory; extra_imports load before it.
+const start_server = async (directory: string, extra_imports: string[] = []) => {
     const db_path = join(directory, 'memory.db');
     const port = await free_port();
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
+    const child = spawn(process.execPath, ['--import', 'tsx', ...extra_imports, 'src/server/index.ts'], {
         env: { ...process.env, LONGMEMORY_DB_PATH: db_path, LONGMEMORY_PORT: String(port), LONGMEMORY_HOST: '127.0.0.1', LONGMEMORY_API_KEY: 'test-key' },
         stdio: ['ignore', 'pipe', 'inherit'],
     });
+    const listening = new Promise<void>((resolve) => child.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening')) resolve(); }));
+    return { child, db_path, port, listening };
+};
+
+const ingest_one = async (port: number) => {
+    const response = await fetch(`http://127.0.0.1:${port}/v1/ingest`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-api-key': 'test-key' },
+        body: JSON.stringify({ text: 'The deploy window opens on Tuesday.' }),
+    });
+    assert.equal(response.status, 201);
+};
+
+test('SIGTERM closes the store, so the sketch operation log is compacted', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-shutdown-'));
+    const { child, db_path, port, listening } = await start_server(directory);
     try {
-        await new Promise<void>((resolve) => child.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening')) resolve(); }));
-        const response = await fetch(`http://127.0.0.1:${port}/v1/ingest`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-api-key': 'test-key' },
-            body: JSON.stringify({ text: 'The deploy window opens on Tuesday.' }),
-        });
-        assert.equal(response.status, 201);
+        await listening;
+        await ingest_one(port);
         assert.ok(pending_operations(db_path) > 0, 'an ingest must log sketch operations');
 
         child.kill('SIGTERM');
@@ -74,22 +85,12 @@ test('SIGTERM closes the store and exits even while other work keeps the process
     // A pending timer stands in for work still under way at shutdown, such as an embedding request
     // waiting out a provider's Retry-After: the server must close the store and exit anyway.
     const directory = mkdtempSync(join(tmpdir(), 'longmemory-shutdown-busy-'));
-    const db_path = join(directory, 'memory.db');
     const busy = join(directory, 'busy.mjs');
     writeFileSync(busy, 'setTimeout(() => {}, 60_000);\n');
-    const port = await free_port();
-    const child = spawn(process.execPath, ['--import', 'tsx', '--import', pathToFileURL(busy).href, 'src/server/index.ts'], {
-        env: { ...process.env, LONGMEMORY_DB_PATH: db_path, LONGMEMORY_PORT: String(port), LONGMEMORY_HOST: '127.0.0.1', LONGMEMORY_API_KEY: 'test-key' },
-        stdio: ['ignore', 'pipe', 'inherit'],
-    });
+    const { child, db_path, port, listening } = await start_server(directory, ['--import', pathToFileURL(busy).href]);
     try {
-        await new Promise<void>((resolve) => child.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening')) resolve(); }));
-        const response = await fetch(`http://127.0.0.1:${port}/v1/ingest`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-api-key': 'test-key' },
-            body: JSON.stringify({ text: 'The deploy window opens on Tuesday.' }),
-        });
-        assert.equal(response.status, 201);
+        await listening;
+        await ingest_one(port);
 
         child.kill('SIGTERM');
         const outcome = await Promise.race([once(child, 'exit').then(([code]) => code), delay(10_000).then(() => 'still running after 10 s')]);

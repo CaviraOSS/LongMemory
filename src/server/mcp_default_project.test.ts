@@ -64,22 +64,15 @@ const start = async (overrides: Partial<server_config> = {}) => {
         assert.ok(text, `${name} must return text content`);
         return result.isError === true ? { error: text.text } : { body: JSON.parse(text.text) };
     };
-    const post = async (path: string, body: Record<string, unknown>) => {
-        const response = await fetch(`${base}${path}`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-api-key': api_key },
-            body: JSON.stringify(body),
-        });
-        const payload = await response.json() as { data?: any; error?: unknown };
+    // A REST call that must succeed; T is the part of the reply's data the test reads.
+    const request = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
+        const response = await fetch(`${base}${path}`, { ...init, headers: { 'content-type': 'application/json', 'x-api-key': api_key } });
+        const payload = await response.json() as { data: T; error?: unknown };
         assert.ok(response.ok, `${path} returned ${response.status}: ${JSON.stringify(payload.error)}`);
         return payload.data;
     };
-    const get = async (path: string) => {
-        const response = await fetch(`${base}${path}`, { headers: { 'x-api-key': api_key } });
-        const payload = await response.json() as { data?: any; error?: unknown };
-        assert.ok(response.ok, `${path} returned ${response.status}: ${JSON.stringify(payload.error)}`);
-        return payload.data;
-    };
+    const post = <T>(path: string, body: Record<string, unknown>) => request<T>(path, { method: 'POST', body: JSON.stringify(body) });
+    const get = <T>(path: string) => request<T>(path);
     return {
         call,
         post,
@@ -93,7 +86,10 @@ const start = async (overrides: Partial<server_config> = {}) => {
     };
 };
 
-const assert_recalled = (body: { items?: Array<{ node: { id: string } }> }, memory_id: string) => {
+// The part of a recall reply these tests read.
+type recall_body = { items?: Array<{ node: { id: string } }> };
+
+const assert_recalled = (body: recall_body, memory_id: string) => {
     const ids = (body.items ?? []).map((item) => item.node.id);
     assert.ok(ids.includes(memory_id), `recall returned ${JSON.stringify(ids)} without the stored memory ${memory_id}`);
 };
@@ -118,7 +114,7 @@ test('LONGMEMORY_PROJECT_ID pins every MCP call to one project', async () => {
         assert.equal(stored.body.project_id, 'global');
         const recalled = await f.call('longmemory_recall', { query: 'When are release notes drafted?', mode: 'associative', token_budget: 1024 });
         assert_recalled(recalled.body, stored.body.memory_id);
-        const rest = await f.post('/v1/recall', { text: 'When are release notes drafted?', mode: 'associative', token_budget: 1024 });
+        const rest = await f.post<recall_body>('/v1/recall', { text: 'When are release notes drafted?', mode: 'associative', token_budget: 1024 });
         assert_recalled(rest, stored.body.memory_id);
         const elsewhere = await f.call('longmemory_ingest', { text: 'A note for another project.', source: 'test', project_id: 'other' });
         assert.match(elsewhere.error ?? '', /permission denied for project: other/);
@@ -139,7 +135,7 @@ test('POST /v1/recall without project or permission context finds a memory longm
     try {
         const stored = await f.call('longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test' });
         assert.equal(stored.error, undefined);
-        const recalled = await f.post('/v1/recall', { text: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 });
+        const recalled = await f.post<recall_body>('/v1/recall', { text: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 });
         assert_recalled(recalled, stored.body.memory_id);
     } finally {
         await f.close();
@@ -149,8 +145,8 @@ test('POST /v1/recall without project or permission context finds a memory longm
 test('POST /v1/recall without a permission context still finds a memory POST /v1/ingest stored', async () => {
     const f = await start();
     try {
-        const stored = await f.post('/v1/ingest', { text: 'The backup job runs nightly at 02:00.' });
-        const recalled = await f.post('/v1/recall', { text: 'When does the backup job run?', mode: 'associative', token_budget: 1024 });
+        const stored = await f.post<{ node: { id: string } }>('/v1/ingest', { text: 'The backup job runs nightly at 02:00.' });
+        const recalled = await f.post<recall_body>('/v1/recall', { text: 'When does the backup job run?', mode: 'associative', token_budget: 1024 });
         assert_recalled(recalled, stored.node.id);
     } finally {
         await f.close();
@@ -162,10 +158,10 @@ test('POST /v1/recall with an explicit permission_context reads only the project
     try {
         const stored = await f.call('longmemory_ingest', { text: 'The staging deploy window opens every Tuesday at 09:00.', source: 'test' });
         const query = { text: 'When does the staging deploy window open?', mode: 'associative', token_budget: 1024 };
-        const other = await f.post('/v1/recall', { ...query, permission_context: { project_ids: ['other'] } });
-        const ids = (other.items ?? []).map((item: { node: { id: string } }) => item.node.id);
+        const other = await f.post<recall_body>('/v1/recall', { ...query, permission_context: { project_ids: ['other'] } });
+        const ids = (other.items ?? []).map((item) => item.node.id);
         assert.ok(!ids.includes(stored.body.memory_id), 'a permission_context naming another project must not see the default project');
-        const named = await f.post('/v1/recall', { ...query, permission_context: { project_ids: [stored.body.project_id] } });
+        const named = await f.post<recall_body>('/v1/recall', { ...query, permission_context: { project_ids: [stored.body.project_id] } });
         assert_recalled(named, stored.body.memory_id);
     } finally {
         await f.close();

@@ -301,10 +301,10 @@ test('control mode: a projectless longmemory_ingest is read through the HTTP def
 
         const recall = await post(f.base, '/v1/recall', recall_query, f.tokens.alice);
         assert.equal(recall.status, 200);
-        assert.ok(recall.body.data.items.some((item: any) => item.node.id === stored.memory_id), 'the owner must recall the memory without a permission context');
+        assert.ok(recall.body.data.items.some((item: { node: { id: string } }) => item.node.id === stored.memory_id), 'the owner must recall the memory without a permission context');
         const timeline = await get(f.base, timeline_path, f.tokens.alice);
         assert.equal(timeline.status, 200);
-        assert.ok(timeline.body.data.timeline.entries.some((entry: any) => entry.id === stored.memory_id), 'the owner must see the memory in the timeline without permission parameters');
+        assert.ok(timeline.body.data.timeline.entries.some((entry: { id: string }) => entry.id === stored.memory_id), 'the owner must see the memory in the timeline without permission parameters');
 
         await assert_hidden_from(f.base, f.tokens.bob, stored.memory_id);
     } finally {

@@ -86,22 +86,22 @@ type merged_recall = {
     within_budget: boolean;
 };
 
+// The reply body of a recall with nothing to read: a space with no project, a space whose recall
+// failed, or an all-space recall over no spaces.
+export const empty_recall = (budget: number) => ({
+    items: [],
+    timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
+    context: { text: '' },
+    tokens_used: 0,
+    budget,
+    item_count: 0,
+    evidence: 0,
+    bundled_items: 0,
+    within_budget: true,
+});
+
 export function merge_scoped_recall(results: scoped_recall_entry[], budget: number): merged_recall {
-    if (results.length === 0) {
-        return {
-            space: 'all',
-            spaces: [],
-            items: [],
-            timeline: { entries: [], current_truth: [], world_truth_at_time: [], agent_belief_at_time: [] },
-            context: { text: '' },
-            tokens_used: 0,
-            budget,
-            item_count: 0,
-            evidence: 0,
-            bundled_items: 0,
-            within_budget: true,
-        };
-    }
+    if (results.length === 0) return { space: 'all', spaces: [], ...empty_recall(budget) };
 
     const items_map = new Map<string, recall_item>();
     const timeline_entries_map = new Map<string, { id: string; recorded_at: number }>();
