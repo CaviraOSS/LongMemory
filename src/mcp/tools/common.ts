@@ -28,6 +28,10 @@ const include_vectors_by_default = (env: NodeJS.ProcessEnv = process.env) => {
     return raw === 'true' || raw === '1';
 };
 
+// Whether a tool call's reply includes vectors: its include_vectors input, else the server default.
+export const includes_vectors = (input: Record<string, unknown>): boolean =>
+    typeof input.include_vectors === 'boolean' ? input.include_vectors : include_vectors_by_default();
+
 export const json_tool_result = (value: unknown, include_vectors = include_vectors_by_default()): call_tool_result => {
     const text = JSON.stringify(value, include_vectors ? undefined : strip_vectors_replacer);
     // No tool declares an outputSchema, so structuredContent would only ever be an
@@ -59,8 +63,7 @@ export async function run_audited_tool(
         assert_tool_allowed(runtime.access, tool);
         const value = await operation(audit);
         record('allowed', null);
-        const include_vectors = typeof input.include_vectors === 'boolean' ? input.include_vectors : undefined;
-        return json_tool_result(value, include_vectors);
+        return json_tool_result(value, includes_vectors(input));
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         record(/not allowed|read-only|permission denied/i.test(message) ? 'denied' : 'error', message);
