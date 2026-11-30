@@ -185,7 +185,7 @@ export async function sync_project_source(memory: long_memory, project: ProjectW
         default_permission: project_permission(project.project_id),
         transform_plan: (plan) => scope_connector_plan(project, link, plan),
     });
-    state.sync_reports.push(report);
+    state.record_sync(report);
     link.last_synced_at = report.completed_at;
     project.updated_at = report.completed_at;
     for (const id of report.node_ids) {

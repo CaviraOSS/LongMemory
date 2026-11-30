@@ -201,7 +201,7 @@ const report = await projects.syncProjectSource("longmemory", "github", {
 
 Before application, every connector plan is namespaced with the project ID. Top-level source worlds attach under the project repository, document, issue, or deployment world. Node IDs, plan keys, edge keys, permissions, provenance, and metadata are project-scoped. The same external connector can therefore be linked to multiple projects without collisions or leakage.
 
-Connector cursors and checksums provide incremental sync. The project records linked source refs and sync reports. Use `setProjectSourceRef` when a repository branch/commit advances.
+Connector cursors and checksums provide incremental sync. The project records linked source refs and each connector's latest sync report, without its plans, which the sync returns. Use `setProjectSourceRef` when a repository branch/commit advances.
 
 ## Code memory and freshness
 

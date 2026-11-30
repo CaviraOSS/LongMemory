@@ -56,6 +56,11 @@ the end of this file for historical context.
 
 ### Fixes
 
+- A project's state kept every connector sync report with the import plans
+  of every item the sync mapped, so a server that keeps project state, such
+  as legacy-mode MCP, grew with each `longmemory_sync_connector` call, dry
+  runs included. The state now keeps only each connector's latest report,
+  without its plans; the sync still returns them.
 - The project summary (`longmemory://project/{project_id}/summary`) kept a
   task in `open_tasks` after `longmemory_update_task_state` marked it
   `completed`, `resolved` or `stale`, until the server restarted. A finished
