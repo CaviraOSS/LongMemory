@@ -56,6 +56,18 @@ the end of this file for historical context.
 
 ### Fixes
 
+- In control mode (`LONGMEMORY_CONTROL_DB`), the project state an MCP write
+  builds for a personal or team space is kept for later MCP requests into
+  that space, so a `longmemory_ingest` without `project_id` no longer replays
+  its whole project on every request. Reads, a viewer's included, use the kept
+  state once a write has built it and build their own per request until then.
+  The kept state includes the connectors `longmemory_sync_connector` links and
+  their cursors, so a repeat sync in control mode reports the items it already
+  imported as unchanged instead of importing them again, as legacy mode does.
+  Each request still authenticates its token and checks its spaces. The new
+  `mcp_project_cache` export and the optional `project_cache` option of
+  `mcp_runtime` and `create_longmemory_mcp` let other hosts share project
+  state between their runtimes.
 - Two writes to one project at the same time, such as two MCP calls, could
   each read the project's state before the other finished, so the kept
   summary, decisions and tasks could differ from what a restarted server
