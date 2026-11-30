@@ -84,6 +84,7 @@ export class project_state {
     readonly nodes = new Map<string, project_node_record>();
     readonly current_by_topic = new Map<string, string>();
     readonly sources = new Map<string, project_source_link>();
+    // The latest sync report of each connector, by the report's connector_id, without its plans.
     readonly sync_reports: connector_sync_report[] = [];
     readonly code_nodes = new Set<string>();
     readonly decision_nodes = new Set<string>();
@@ -104,6 +105,16 @@ export class project_state {
     };
 
     constructor(readonly project: ProjectWorld) { }
+
+    // Keeps report as its connector's latest, without the plans: the caller of the sync received
+    // them with the report, and they hold the content of every item the sync mapped, so keeping
+    // every report would grow the state with each sync for as long as the state is kept.
+    record_sync(report: connector_sync_report): void {
+        const kept = { ...report, plans: [] };
+        const prior = this.sync_reports.findIndex((item) => item.connector_id === report.connector_id);
+        if (prior < 0) this.sync_reports.push(kept);
+        else this.sync_reports[prior] = kept;
+    }
 
     record(node: HydroNode, event: project_event, event_id: string): void {
         const topic = event.topic ?? event.kind;

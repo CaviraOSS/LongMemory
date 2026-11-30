@@ -17,9 +17,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { public_permission } from '../connectors/permission.js';
+import type { SourceDocument } from '../connectors/source_document.js';
 import { createMemory } from '../create_memory.js';
 import { project_memory } from './project_memory.js';
-import type { project_event } from './project_state.js';
+import { project_state, type project_event } from './project_state.js';
 
 // better-sqlite3 refuses `readonly` on a temporary database, so the read-only store has to be a
 // file that already exists; the guard is what must stop the write, not the store error.
@@ -140,5 +142,36 @@ test('the project summary an ingest keeps equals the summary a replay of the sam
     const reader = new project_memory({ memory, ...config });
     const { created_at: _rebuilt_created, updated_at: _rebuilt_updated, ...rebuilt } = await reader.openProject(config);
     assert.deepEqual(kept, rebuilt, 'the summary kept across ingests must equal the one a replay of the store builds');
+    await memory.close();
+});
+
+// Three documents for the docs connector, so every sync maps three import plans.
+const release_documents: SourceDocument[] = [1, 2, 3].map((index) => ({
+    id: `release-note-${index}`, source_type: 'document', external_id: `release-note-${index}`, url: null, title: `Release note ${index}`, author: null,
+    created_at: 1_790_000_000_000, updated_at: 1_790_000_000_000, fetched_at: 1_790_000_000_000,
+    content: `# Release note ${index}\n\nThe release ships feature ${index}.\n`, metadata: {}, permissions: public_permission(), version: '1', checksum: `release-note-${index}-v1`,
+}));
+
+// A dry run maps every document again and never advances the cursor, so each one returns all
+// three plans; the project state, kept for the life of a server, must not keep each of them.
+test('repeated syncs of a connector keep only its latest report, without plans, in the project state', async (t) => {
+    const recorded = t.mock.method(project_state.prototype, 'record');
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+    await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Ship monthly.', topic: 'cadence' });
+    await manager.linkSourceToProject('release', { connector_id: 'docs', config: { documents: release_documents } });
+
+    const reports = [];
+    for (let sync = 0; sync < 5; sync++) reports.push(await manager.syncProjectSource('release', 'docs', { dry_run: true, now: () => 1_790_000_100_000 + sync }));
+    assert.deepEqual(reports.map((report) => report.plans.length), [3, 3, 3, 3, 3], 'each sync must still return the plans it mapped');
+
+    const states = [...new Set(recorded.mock.calls.map((call) => call.this))].filter((state) => state instanceof project_state);
+    assert.equal(states.length, 1, 'the manager keeps one state for the project');
+    const kept = states[0].sync_reports;
+    assert.deepEqual(kept.map((report) => ({ connector_id: report.connector_id, plans: report.plans.length })), [{ connector_id: 'docs', plans: 0 }],
+        'the state must keep one report for the connector, without its plans');
+    assert.equal(kept[0].started_at, reports[4].started_at, 'the report kept is the latest one');
     await memory.close();
 });
