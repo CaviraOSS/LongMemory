@@ -142,6 +142,14 @@ const { server, runtime } = create_longmemory_mcp({
 `allowed_tools` can reduce the advertised tools. Unknown names are rejected at
 startup, and omitted tools are not registered.
 
+A host that creates a runtime per request can pass one `mcp_project_cache` as
+`project_cache` to each, so later requests reuse the project state an earlier
+write built instead of replaying the project. Only writes add project state to
+the cache; a read uses it once a write has built it and otherwise builds its
+own for that request. Runtimes that share a cache must
+use the same tenant, connector registry and store read-only setting; call the
+cache's `close()` at shutdown. The HTTP server does this in control mode.
+
 ## Spaces
 
 Every read tool accepts an optional `space` parameter:
@@ -177,6 +185,13 @@ Two authentication modes exist:
 - Tokens are SHA-256 hashed at rest, compared with timing-safe equality, revocable, and optionally expiring.
 - Clients configure with `auth:login --server <url> --token-file <path> [--space <space>]`, which writes a `0600` client config at `~/.config/longmemory/client.json` (directory `0700`).
 - The client config stores the normalized server URL, the token, the space (when supplied), and `project_id: null`. A server URL without a token, or a token without a server URL, is a configuration error — no fallback to local mode.
+- Every MCP request is authorized with its own token, so a revoked token or a
+  removed team member loses access on the next request. The project state an
+  MCP write builds for a personal or team space is kept for later MCP requests
+  into that space. Reads, a viewer's included, use it once a write has built it
+  and build their own per request until then. It includes the connectors
+  `longmemory_sync_connector` links and their cursors, so a repeat sync reports
+  the items it already imported as unchanged, as in legacy mode.
 - REST and MCP tools run with the token's identity. `POST /v1/ingest` makes `user_id` optional; when present it must equal the token user, otherwise `403 identity_mismatch`.
 - Read-only servers and `viewer` roles reject write-capable tools before any mutation.
 - `GET /v1/whoami` is available for client validation and installer checks.

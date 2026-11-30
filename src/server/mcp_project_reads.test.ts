@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { default_connector_registry } from '../connectors/registry.js';
+import { control_db } from '../control/control_db.js';
 import { public_permission } from '../core/connectors/permission.js';
 import type { SourceDocument } from '../core/connectors/source_document.js';
 import type { long_memory } from '../core/create_memory.js';
@@ -47,6 +48,21 @@ const legacy_config = (directory: string): server_config => ({
     embedding: null,
     memory: { store: 'sqlite', db_path: join(directory, 'memory.db'), tenant_id: 'tenant-1', user_id: 'default', max_context_tokens: 2048 },
 });
+
+// A control-mode server whose one user, Alice, writes to her personal space with a token.
+const control_config = (directory: string): server_config => ({
+    ...legacy_config(directory),
+    api_key: null,
+    control_db_path: join(directory, 'control.db'),
+});
+
+const seed_alice = (path: string): string => {
+    const db = new control_db(path);
+    db.create_user({ id: 'alice', display_name: 'Alice' });
+    const token = db.create_token({ user_id: 'alice', label: 'alice' }).token;
+    db.close();
+    return token;
+};
 
 const listen = (server: Server): Promise<string> => new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
@@ -396,4 +412,48 @@ const assert_failed_sync_reads_equal_restart = async (mode: mode, directory: str
 
 test('legacy mode: after a sync that fails part way and a successful one, every read equals a restarted server\'s', () => in_directory(async (directory) => {
     await assert_failed_sync_reads_equal_restart(legacy_mode(directory), directory);
+}));
+
+// Alice, the one user of a control-mode server, writing to her personal space with her token.
+const control_mode = (directory: string): mode => {
+    const token = seed_alice(join(directory, 'control.db'));
+    return {
+        config: control_config(directory),
+        auth: { authorization: `Bearer ${token}` },
+        store: (app) => {
+            const auth = app.catalog.authenticate_token(token);
+            if (!auth.ok) throw new Error(`the test token did not authenticate: ${auth.code}`);
+            return app.catalog.memory_for(app.catalog.spaces(auth.identity)[0]);
+        },
+    };
+};
+
+test('control mode: every project read after a run of MCP writes equals what a restarted server reads', () => in_directory(async (directory) => {
+    const summary = await assert_kept_reads_equal_restart(control_mode(directory), write_project);
+    assert.deepEqual(summary.open_tasks, ['Ship v2', 'Start open', 'Start active', 'Start blocked'], 'only unfinished tasks are open');
+    assert.deepEqual(summary.current_decisions, ['Use SQLite.']);
+}));
+
+test('control mode: decisions on two topics written at once, the first started finishing last, read as a restarted server reads them', () => in_directory(async (directory) => {
+    const summary = await assert_kept_reads_equal_restart(control_mode(directory), overlapping(decision('Seed decision.'), decision('Slow decision A.'), decision('Fast decision B.')));
+    assert.deepEqual(summary.current_decisions, ['Seed decision.', 'Slow decision A.', 'Fast decision B.']);
+}));
+
+test('control mode: a task completed and reopened at once, the completion finishing last, reads as a restarted server reads it', () => in_directory(async (directory) => {
+    const summary = await assert_kept_reads_equal_restart(control_mode(directory), overlapping(task_state('open'), task_state('completed'), task_state('open')));
+    assert.deepEqual(summary.open_tasks, ['Ship v2'], 'the task was reopened after it was completed');
+}));
+
+test('control mode: two overlapping first syncs of one connector both succeed and link it once', () => in_directory(async (directory) => {
+    await assert_overlapping_first_syncs(control_mode(directory));
+}));
+
+test('control mode: writes during a connector sync finish without waiting for it, and every read then equals a restarted server\'s', () => in_directory(async (directory) => {
+    const summary = await assert_kept_reads_equal_restart(control_mode(directory), writes_during_a_sync);
+    assert.deepEqual(summary.current_decisions, ['Decided during the sync.']);
+    assert.deepEqual(summary.open_tasks, [], 'the task finished during the sync');
+}));
+
+test('control mode: after a sync that fails part way and a successful one, every read equals a restarted server\'s', () => in_directory(async (directory) => {
+    await assert_failed_sync_reads_equal_restart(control_mode(directory), directory);
 }));

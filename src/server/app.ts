@@ -17,7 +17,7 @@ import { createServer, type IncomingMessage, type RequestListener, type Server }
 import { createMemory, type long_memory } from '../core/create_memory.js';
 import { create_space_catalog, type catalog_identity, type space_catalog } from '../control/space_catalog.js';
 import { control_db } from '../control/control_db.js';
-import { mcp_runtime } from '../mcp/runtime.js';
+import { mcp_project_cache, mcp_runtime } from '../mcp/runtime.js';
 import { load_server_config, type server_config } from './config.js';
 import { authenticate } from './middleware/auth.js';
 import { api_error, clean_error } from './middleware/errors.js';
@@ -63,8 +63,9 @@ export type long_memory_app = {
     config: server_config;
     metrics: local_runtime_metrics;
     catalog: space_catalog;
-    // Closes the catalog and, when the app created it, the memory engine. Later calls return the
-    // first call's promise, so a stop signal and the HTTP server's close event can both call it.
+    // Closes the MCP project cache, the catalog and, when the app created it, the memory engine.
+    // Later calls return the first call's promise, so a stop signal and the HTTP server's close
+    // event can both call it.
     close(): Promise<void>;
 };
 
@@ -152,7 +153,11 @@ export function create_long_memory_app(options: server_options = {}): long_memor
         if (config.control_db_path) return transport.create_mcp_http_handler({ runtime });
         return legacy_mcp ??= load_mcp().then(([cached]) => cached.create_mcp_http_handler({ runtime }));
     };
-    const runtime_for = (identity: catalog_identity, requested: string | null) => new mcp_runtime({
+    // A control-mode MCP request gets a new runtime, so the project state it builds is kept here for
+    // later requests into the same store (a user's personal space or a team space). Legacy MCP keeps
+    // it in its one memoized runtime, and REST routes build theirs per request.
+    const mcp_projects = config.control_db_path ? new mcp_project_cache() : null;
+    const runtime_for = (identity: catalog_identity, requested: string | null, project_cache: mcp_project_cache | null) => new mcp_runtime({
         catalog,
         identity,
         project_id: config.mcp_project_id,
@@ -161,6 +166,7 @@ export function create_long_memory_app(options: server_options = {}): long_memor
         space_explicit: requested !== null,
         requested_space: requested,
         audit_path: `${config.memory.db_path}.mcp-audit.jsonl`,
+        project_cache: project_cache ?? undefined,
     });
     const handler: RequestListener = async (request, response) => {
         const started_at = performance.now();
@@ -175,11 +181,12 @@ export function create_long_memory_app(options: server_options = {}): long_memor
                 release = concurrency.enter();
             }
             const requested = header_space(request);
-            const secured = url.pathname.startsWith('/v1/') || (url.pathname === '/mcp' && config.mcp_http);
+            const mcp_request = url.pathname === '/mcp' && config.mcp_http;
+            const secured = url.pathname.startsWith('/v1/') || mcp_request;
             const identity = secured ? await authenticate(request, config, catalog) : catalog.legacy_identity();
             if (secured && config.log_auth) console.info(`[longmemory] authorized ${request.method} ${url.pathname} from ${request.socket.remoteAddress ?? 'unknown'}`);
-            const runtime = runtime_for(identity, requested);
-            if (url.pathname === '/mcp' && config.mcp_http) {
+            const runtime = runtime_for(identity, requested, mcp_request ? mcp_projects : null);
+            if (mcp_request) {
                 const mcp = await mcp_handler(runtime);
                 await mcp.handler(request, response);
                 metrics.observe('/mcp', response.statusCode, elapsed_ms(started_at));
@@ -226,6 +233,7 @@ export function create_long_memory_app(options: server_options = {}): long_memor
     };
     let closing: Promise<void> | undefined;
     const close = () => (closing ??= (async () => {
+        await mcp_projects?.close();
         await catalog.close();
         if (owns_memory) await memory.close();
     })());
