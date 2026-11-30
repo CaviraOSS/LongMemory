@@ -49,7 +49,7 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
     const project_ids = query.getAll('permission_project_ids').flatMap((item) => item.split(',')).map((item) => item.trim()).filter(Boolean);
     const source_ids = query.getAll('permission_source_ids').flatMap((item) => item.split(',')).map((item) => item.trim()).filter(Boolean);
     const allow_private = query.get('permission_allow_private') === 'true';
-    const has_permission_context = Boolean(permission_user_id || team_ids.length || project_ids.length || source_ids.length || allow_private);
+    const has_permission_context = Boolean(permission_user_id || team_ids.length || project_ids.length || source_ids.length || query.has('permission_allow_private'));
     const permission_context: permission_context_input | undefined = has_permission_context ? {
         user_id: permission_user_id,
         team_ids: team_ids.length ? team_ids : undefined,

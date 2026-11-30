@@ -19,6 +19,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { create_space_catalog, type catalog_identity } from '../../control/space_catalog.js';
 import { control_db } from '../../control/control_db.js';
+import { createMemory } from '../../core/create_memory.js';
+import { default_associative_policy } from '../../core/recall/associative_recall.js';
 import { project_permission } from '../../core/project/project_world.js';
 import { mcp_runtime } from '../runtime.js';
 import { register_ingest_tool } from './ingest.js';
@@ -339,6 +341,27 @@ test('recall with include_vectors returns the full records, vectors included, of
             assert.equal(typeof item.score, 'number');
         }
     }
+    await runtime.close();
+});
+
+test('compact associative recall keeps only the Hopfield weights of the memories its context includes', async () => {
+    const memory = createMemory({
+        store: 'memory',
+        associative_policy: { flags: { ...default_associative_policy().flags, hopfield: true } },
+    });
+    const { runtime, recall, ingest_steps } = recall_runtime(new mcp_runtime({ user_id: 'agent', project_id: 'demo', memory }));
+    await ingest_steps(0, 40);
+    const query = { query: 'deploy checklist release artifact', mode: 'associative', token_budget: 128 };
+
+    const compact = parse(await recall(query));
+    const included = compact.context.items.map((node: { id: string }) => node.id).sort();
+    assert.ok(compact.hopfield.weights.length > 0);
+    assert.deepEqual(compact.hopfield.weights.map((item: { id: string }) => item.id).sort(), included);
+    assert.equal(compact.hopfield.retrieved, undefined, 'a compact reply must not carry the full Hopfield vector');
+
+    const full = parse(await recall({ ...query, include_vectors: true }));
+    assert.ok(Array.isArray(full.hopfield.retrieved), 'include_vectors keeps the full Hopfield result');
+    assert.ok(full.hopfield.weights.length > included.length);
     await runtime.close();
 });
 

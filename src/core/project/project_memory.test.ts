@@ -101,6 +101,56 @@ test('an identical project event in the same millisecond returns the existing no
     await memory.close();
 });
 
+test('a same-id event with a conflicting update is rejected before it can supersede its node', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lm-proj-conflict-'));
+    const db_path = join(dir, 'memory.db');
+    try {
+        const at = 1_790_000_000_000;
+        const open = {
+            id: 'deploy-once', kind: 'task' as const, text: 'Deploy', topic: 'Deploy', status: 'open' as const,
+            source_id: 'ci-bot', metadata: { scheduled_for: new Date('2026-11-30T12:00:00.000Z') }, at,
+        };
+        const first_memory = createMemory({ store: 'sqlite', db_path });
+        const first_manager = new project_memory({ memory: first_memory, tenant_id: 'default', project_id: 'release', name: 'Release' });
+        await first_manager.createProject({ tenant_id: 'default', project_id: 'release', name: 'Release', created_at: at - 1_000 });
+        const first = await first_manager.ingestProjectEvent('release', open);
+        await first_memory.close();
+
+        // Reopen from SQLite (where Date metadata round-trips as an ISO string) and retry the exact event.
+        const memory = createMemory({ store: 'sqlite', db_path });
+        const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'release', name: 'Release' });
+        await manager.openProject({ tenant_id: 'default', project_id: 'release', name: 'Release', created_at: at - 1_000 });
+        assert.equal(await manager.ingestProjectEvent('release', open), first, 'Date metadata must still match after SQLite restart');
+        await assert.rejects(manager.ingestProjectEvent('release', { ...open, status: 'completed' }), /conflicts with existing memory/);
+        await assert.rejects(manager.ingestProjectEvent('release', { ...open, source_id: 'other-bot' }), /conflicts with existing memory/);
+        const node = (await memory.explain(first)).node;
+        assert.equal(node?.state.status, 'active', 'a rejected update must leave its node active');
+        assert.equal(node?.temporal.superseded_at, null, 'a rejected update must not supersede its node');
+        assert.deepEqual(manager.getProject('release').open_tasks, ['Deploy']);
+        assert.equal(manager.getProject('release').updated_at, at);
+        await memory.close();
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('replaying an older exact event does not supersede the newer node that replaced it', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'release', name: 'Release' });
+    const at = 1_790_000_000_000;
+    await manager.createProject({ tenant_id: 'default', project_id: 'release', name: 'Release', created_at: at - 1_000 });
+    const older = { id: 'deploy-1', kind: 'task' as const, text: 'Deploy', topic: 'Deploy', status: 'open' as const, at };
+    const first = await manager.ingestProjectEvent('release', older);
+    const newer = await manager.ingestProjectEvent('release', { ...older, id: 'deploy-2', status: 'completed', at: at + 1 });
+    assert.equal(await manager.ingestProjectEvent('release', older), first, 'an exact replay must reuse its node');
+    const newer_node = (await memory.explain(newer)).node;
+    assert.equal(newer_node?.state.status, 'active');
+    assert.equal(newer_node?.temporal.superseded_at, null, 'an older replay must not supersede the newer node');
+    assert.deepEqual(manager.getProject('release').open_tasks, []);
+    assert.equal(manager.getProject('release').updated_at, at + 1, 'an older replay must not move updated_at back');
+    await memory.close();
+});
+
 type task_status = NonNullable<project_event['status']>;
 const task_statuses: readonly task_status[] = ['open', 'active', 'blocked', 'completed', 'resolved', 'stale'];
 
@@ -146,6 +196,53 @@ test('the project summary an ingest keeps equals the summary a replay of the sam
     const reader = new project_memory({ memory, ...config });
     const { created_at: _rebuilt_created, updated_at: _rebuilt_updated, ...rebuilt } = await reader.openProject(config);
     assert.deepEqual(kept, rebuilt, 'the summary kept across ingests must equal the one a replay of the store builds');
+    await memory.close();
+});
+
+test('finishing one topic keeps identical text that another active topic still carries', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const writer = new project_memory({ memory, ...config });
+    await writer.createProject(config);
+    let at = 1_790_000_000_000;
+    const write = (event: project_event) => writer.ingestProjectEvent('release', { ...event, at: at++ });
+
+    await write({ kind: 'decision', text: 'Deploy', topic: 'd-deploy' });
+    await write({ kind: 'task', text: 'Deploy', topic: 't1', status: 'open' });
+    await write({ kind: 'task', text: 'Deploy', topic: 't2', status: 'open' });
+    await write({ kind: 'task', text: 'Deploy', topic: 't1', status: 'completed' });
+    assert.deepEqual(writer.getProject('release').open_tasks, ['Deploy'], 't2 still carries the text');
+    await write({ kind: 'task', text: 'Deploy', topic: 't2', status: 'completed' });
+    assert.deepEqual(writer.getProject('release').open_tasks, [], 'a decision with the same text must not keep open_tasks populated');
+
+    await write({ kind: 'decision', text: 'Shared', topic: 'd1' });
+    await write({ kind: 'decision', text: 'Shared', topic: 'd2' });
+    await write({ kind: 'decision', text: 'Changed', topic: 'd1' });
+    assert.deepEqual(writer.getProject('release').current_decisions, ['Deploy', 'Shared', 'Changed']);
+
+    // Ordering parity when an earlier topic carrying duplicated text is later replaced,
+    // when a replacement is backdated, or when equal recorded times have different valid_from:
+    await write({ kind: 'constraint', text: 'X', topic: 'a' });
+    await write({ kind: 'requirement', text: 'Y', topic: 'b' });
+    await write({ kind: 'constraint', text: 'X', topic: 'c' });
+    await write({ kind: 'constraint', text: 'Z', topic: 'a' });
+    assert.deepEqual(writer.getProject('release').active_constraints, ['Y', 'X', 'Z']);
+    await writer.ingestProjectEvent('release', { kind: 'decision', text: 'Later written', topic: 'backdate', at: at + 100 });
+    await writer.ingestProjectEvent('release', { kind: 'decision', text: 'Backdated replacement', topic: 'backdate', at: at + 50 });
+    assert.ok(writer.getProject('release').current_decisions.includes('Backdated replacement'));
+    assert.ok(!writer.getProject('release').current_decisions.includes('Later written'));
+    const same_at = at + 200;
+    await writer.ingestProjectEvent('release', { kind: 'goal', text: 'Later valid', topic: 'g1', at: same_at, valid_from: same_at + 10 });
+    await writer.ingestProjectEvent('release', { kind: 'goal', text: 'Earlier valid', topic: 'g2', at: same_at, valid_from: same_at - 10 });
+    assert.deepEqual(writer.getProject('release').active_goals, ['Earlier valid', 'Later valid']);
+    // BigInt metadata in the in-memory store must remain supported on initial write and exact retry.
+    const big_event = { kind: 'risk' as const, text: 'Overflow check', topic: 'bigint-risk', metadata: { seq: 42n }, at: same_at + 1 };
+    const big_id = await writer.ingestProjectEvent('release', big_event);
+    assert.equal(await writer.ingestProjectEvent('release', big_event), big_id);
+
+    const { created_at: _created, updated_at: _updated, ...kept } = writer.getProject('release');
+    const { created_at: _rebuilt_created, updated_at: _rebuilt_updated, ...rebuilt } = await new project_memory({ memory, ...config }).openProject(config);
+    assert.deepEqual(kept, rebuilt, 'the kept summary must equal the one a replay builds');
     await memory.close();
 });
 
@@ -493,6 +590,39 @@ test('a connector sync that fails does not stop the next sync of that connector'
     assert.equal(failed.reason.message, 'source unavailable');
     assert.ok(synced.status === 'fulfilled', 'the next sync must run after a failed one');
     assert.equal(synced.value.created, 3);
+    await memory.close();
+});
+
+test('a failed or dry-run sync keeps the source ref, and a sync never overwrites a newer setProjectSourceRef', async () => {
+    const { memory, manager } = await gated_project();
+    const source = () => manager.getProject('release').linked_sources.find((item) => item.connector_id === 'gated_docs')!;
+    next_fetch_fails = true;
+    await assert.rejects(manager.syncProjectSource('release', 'gated_docs', { current_ref: 'failed-ref' }));
+    // A subsequent sync without current_ref proves the failed ref was not leaked onto the internal link either.
+    await manager.syncProjectSource('release', 'gated_docs');
+    assert.equal(source().current_ref, null, 'a failed sync must not advance the source ref');
+
+    await manager.syncProjectSource('release', 'gated_docs', { current_ref: 'dry-ref', dry_run: true });
+    assert.equal(source().current_ref, null, 'a dry-run sync must not commit the source ref');
+
+    await manager.syncProjectSource('release', 'gated_docs', { current_ref: 'ref-1' });
+    assert.equal(source().current_ref, 'ref-1');
+
+    // While a sync with ref-stale is in flight, a newer setProjectSourceRef must win.
+    const fetch = fetch_hold();
+    next_fetch = fetch;
+    const in_flight = manager.syncProjectSource('release', 'gated_docs', { current_ref: 'ref-stale' });
+    await fetch.holding;
+    manager.setProjectSourceRef('release', 'gated_docs', 'ref-newer');
+    fetch.release();
+    await in_flight;
+    assert.equal(source().current_ref, 'ref-newer', 'an in-flight sync must not overwrite a newer setProjectSourceRef');
+
+    const future = Date.now() + 60_000;
+    manager.getProject('release').updated_at = future;
+    manager.setProjectSourceRef('release', 'gated_docs', 'ref-2');
+    assert.equal(source().current_ref, 'ref-2');
+    assert.equal(manager.getProject('release').updated_at, future, 'a ref update must not move updated_at back');
     await memory.close();
 });
 

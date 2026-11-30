@@ -54,12 +54,23 @@ const context_trace = <trace extends { candidates: readonly trace_candidate[] }>
 
 const shape_ranked = (result: ranked_recall, full_records: boolean) => {
     const included = new Set(result.context.items.map((node) => node.id));
-    return {
-        ...result,
+    const compact = {
         trace: context_trace(result.trace, included),
         items: context_items(result.items, included, full_records),
         context: { ...result.context, items: result.context.items.map((node) => ({ id: node.id })) },
     };
+    if (!full_records && 'hopfield' in result && result.hopfield) {
+        const { best, weights } = result.hopfield;
+        return {
+            ...result,
+            ...compact,
+            hopfield: {
+                best: best && included.has(best.id) ? best : null,
+                weights: weights.filter((item) => included.has(item.id)),
+            },
+        };
+    }
+    return { ...result, ...compact };
 };
 
 // Historical recall returns every relevant version of every memory, so the reply keeps only the

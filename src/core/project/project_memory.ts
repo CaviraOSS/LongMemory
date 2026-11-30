@@ -24,7 +24,7 @@ import { default_connector_registry } from '../../connectors/registry.js';
 import { get_project_context_packet, type project_context_packet } from './project_context.js';
 import { get_project_decisions, type project_decision } from './project_decisions.js';
 import { asset_event_text, skill_event_text } from './project_event_text.js';
-import { import_project_source, ingest_project_event, record_project_sync } from './project_ingest.js';
+import { import_project_source, ingest_project_event_checked, record_project_sync } from './project_ingest.js';
 import { recall_project_memory, type project_recall_mode, type project_recall_query, type project_recall_result } from './project_recall.js';
 import { project_state, type project_event, type project_source_link } from './project_state.js';
 import { get_project_tasks, type project_task } from './project_tasks.js';
@@ -124,6 +124,7 @@ export class project_memory {
     private readonly readonly: boolean;
     private writes: Promise<void> = Promise.resolve();
     private readonly connector_syncs = new WeakMap<Connector, Promise<void>>();
+    private readonly ref_versions = new WeakMap<project_source_link, number>();
 
     constructor(config: project_memory_config) {
         this.memory = config.memory ?? create_memory({
@@ -207,10 +208,8 @@ export class project_memory {
         return this.serialized(async () => {
             const timed = { ...event, at: event.at ?? Date.now() };
             const embedded = await this.turn_vector(event.text);
-            const prior = state.current_by_topic.get(`${timed.kind}:${timed.topic ?? timed.kind}`);
-            const prior_text = prior ? state.nodes.get(prior)?.text : null;
-            const id = await ingest_project_event(this.memory, state.project, state, timed, embedded);
-            this.update_summary(state, timed, prior_text ?? null);
+            const { id, reused } = await ingest_project_event_checked(this.memory, state.project, state, timed, embedded);
+            if (!reused) this.rebuild_summary(state);
             return id;
         }, () => [event.text]);
     }
@@ -225,9 +224,11 @@ export class project_memory {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
         if (!link) throw new Error(`connector is not linked to project ${project_id}: ${connector_id}`);
+        const version_before = this.ref_versions.get(link) ?? 0;
         return this.in_connector_order(link.connector, async () => {
-            if (options.current_ref !== undefined) link.current_ref = options.current_ref;
-            const imported = await import_project_source(this.memory, state.project, link, options);
+            const next_ref = options.current_ref !== undefined ? options.current_ref : link.current_ref;
+            const effective = options.current_ref !== undefined ? { ...link, current_ref: next_ref } : link;
+            const imported = await import_project_source(this.memory, state.project, effective, options);
             const asset = imported.ok && !imported.report.dry_run && imported.report.node_ids.length
                 && (link.world_kind === 'documents' || link.world_kind === 'repositories')
                 ? link.world_kind === 'documents'
@@ -238,6 +239,10 @@ export class project_memory {
                 await record_project_sync(this.memory, state.project, state, link, imported);
                 if (!imported.ok) throw imported.error;
                 const report = imported.report;
+                // Commit the sync's ref only on a clean non-dry-run sync when no setProjectSourceRef ran meanwhile.
+                if (!report.dry_run && report.failures.length === 0 && options.current_ref !== undefined && (this.ref_versions.get(link) ?? 0) === version_before) {
+                    link.current_ref = next_ref;
+                }
                 const summary = state.project.linked_sources.find((item) => item.connector_id === connector_id);
                 if (summary) {
                     summary.current_ref = link.current_ref;
@@ -251,12 +256,12 @@ export class project_memory {
                     // completion time, which earlier writes in the queue may have passed.
                     await this.registerAsset(project_id, {
                         asset_id, type, name: link.label, description,
-                        owner_id: 'project', source_type: link.source_type, source_ref: link.current_ref ?? connector_id,
+                        owner_id: 'project', source_type: link.source_type, source_ref: effective.current_ref ?? connector_id,
                         content_ref: `longmemory://project/${encodeURIComponent(project_id)}/asset/${encodeURIComponent(asset_id)}`,
                         status: prior?.status ?? 'candidate', visibility: prior?.visibility ?? 'project', confidence: report.failures.length ? 0.6 : 0.9,
                         labels: [connector_id, link.source_type, link.world_kind],
                         payload: {
-                            connector_id, world_id: state.project.world_ids[link.world_kind], snapshot_ref: link.current_ref,
+                            connector_id, world_id: state.project.world_ids[link.world_kind], snapshot_ref: effective.current_ref,
                             node_count: report.node_ids.length, tool_name: type === 'llm_wiki' ? 'longmemory_project_context' : 'longmemory_code_graph',
                         },
                         metadata: { sync_completed_at: report.completed_at, failure_count: report.failures.length },
@@ -271,10 +276,11 @@ export class project_memory {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
         if (!link) throw new Error(`connector is not linked to project ${project_id}: ${connector_id}`);
+        this.ref_versions.set(link, (this.ref_versions.get(link) ?? 0) + 1);
         link.current_ref = current_ref;
         const summary = state.project.linked_sources.find((item) => item.connector_id === connector_id);
         if (summary) summary.current_ref = current_ref;
-        state.project.updated_at = Date.now();
+        state.project.updated_at = Math.max(state.project.updated_at, Date.now());
     }
 
     recallProject(project_id: string, query: project_recall_query, mode: project_recall_mode): Promise<project_recall_result> {
@@ -458,7 +464,7 @@ export class project_memory {
             };
             state.sources.set(source.connector_id, link);
             state.project.linked_sources.push({ connector_id: link.connector_id, source_type: link.source_type, label: link.label, current_ref: link.current_ref, linked_at, last_synced_at: null });
-            state.project.updated_at = linked_at;
+            state.project.updated_at = Math.max(state.project.updated_at, linked_at);
             return state.project;
         });
     }
@@ -577,16 +583,15 @@ export class project_memory {
                     priority: typeof node.metadata.priority === 'string' ? node.metadata.priority as project_event['priority'] : undefined,
                     metadata: node.metadata,
                 };
-                const prior = state.current_by_topic.get(`${event.kind}:${event.topic ?? event.kind}`);
-                const prior_text = prior ? state.nodes.get(prior)?.text ?? null : null;
                 state.record(node, event, event.id as string);
-                if (node.state.status === 'active' && node.temporal.superseded_at === null) this.update_summary(state, event, prior_text);
+                state.project.updated_at = Math.max(state.project.updated_at, node.temporal.recorded_at);
             } else {
                 state.nodes.set(node.id, { node_id: node.id, event_id: String(node.metadata.external_id ?? node.id), kind: 'connector', topic: String(node.metadata.title ?? node.content.summary), text: node.content.raw, status: node.state.status, at: node.temporal.recorded_at });
                 const analysis = node.metadata.analysis as Record<string, unknown> | undefined;
                 if (analysis?.role === 'source' || node.facets.procedural) state.code_nodes.add(node.id);
             }
         }
+        this.rebuild_summary(state);
     }
 
     private async code_symbols(project_id: string): Promise<project_code_symbol[]> {
@@ -595,27 +600,45 @@ export class project_memory {
         return code_symbols_from_nodes(nodes.filter((node): node is NonNullable<typeof node> => !!node && node.state.status === 'active'));
     }
 
-    // An ingest applies this to the event it writes, and a replay applies it to each current event in
-    // order, so both must reach the same summary. An event takes the place of the earlier event on its
-    // topic; a finished task removes that earlier text from the open tasks and adds nothing.
-    private update_summary(state: project_state, event: project_event, prior_text: string | null): void {
-        const without_prior = (values: string[]) => prior_text ? values.filter((value) => value !== prior_text) : [...values];
-        const replace = (values: string[]) => {
-            const next = without_prior(values);
-            if (!next.includes(event.text)) next.push(event.text);
-            return next;
+    // Derives the project summary from the current active node of each topic in recorded order, so
+    // live ingests and a cold hydrate replay always produce the same summary arrays and order.
+    private rebuild_summary(state: project_state): void {
+        const active = [...state.current_by_topic.values()]
+            .map((id) => state.nodes.get(id))
+            .filter((record): record is NonNullable<typeof record> => !!record)
+            .sort((left, right) => (left.valid_from ?? left.at) - (right.valid_from ?? right.at) || left.at - right.at);
+        const push_unique = (values: string[], text: string) => {
+            if (!values.includes(text)) values.push(text);
         };
-        const finished = ['completed', 'resolved', 'stale'].includes(event.status ?? 'open');
-        if (event.kind === 'goal') state.project.active_goals = replace(state.project.active_goals);
-        if (event.kind === 'constraint' || event.kind === 'requirement') state.project.active_constraints = replace(state.project.active_constraints);
-        if (event.kind === 'architecture') state.project.current_architecture_summary = event.text;
-        if (event.kind === 'decision') state.project.current_decisions = replace(state.project.current_decisions);
-        if (event.kind === 'question') state.project.unresolved_questions = replace(state.project.unresolved_questions);
-        if (event.kind === 'task') state.project.open_tasks = finished ? without_prior(state.project.open_tasks) : replace(state.project.open_tasks);
-        if (event.kind === 'convention' || event.kind === 'preference') state.project.coding_conventions = replace(state.project.coding_conventions);
-        if (event.kind === 'deployment') state.project.deployment_targets = replace(state.project.deployment_targets);
-        if (event.kind === 'risk') state.project.risk_register = replace(state.project.risk_register);
-        state.project.updated_at = event.at ?? Date.now();
+        const active_goals: string[] = [];
+        const active_constraints: string[] = [];
+        let current_architecture_summary: string | null = null;
+        const current_decisions: string[] = [];
+        const unresolved_questions: string[] = [];
+        const open_tasks: string[] = [];
+        const coding_conventions: string[] = [];
+        const deployment_targets: string[] = [];
+        const risk_register: string[] = [];
+        for (const record of active) {
+            if (record.kind === 'goal') push_unique(active_goals, record.text);
+            else if (record.kind === 'constraint' || record.kind === 'requirement') push_unique(active_constraints, record.text);
+            else if (record.kind === 'architecture') current_architecture_summary = record.text;
+            else if (record.kind === 'decision') push_unique(current_decisions, record.text);
+            else if (record.kind === 'question') push_unique(unresolved_questions, record.text);
+            else if (record.kind === 'task' && !['completed', 'resolved', 'stale'].includes(record.status ?? 'open')) push_unique(open_tasks, record.text);
+            else if (record.kind === 'convention' || record.kind === 'preference') push_unique(coding_conventions, record.text);
+            else if (record.kind === 'deployment') push_unique(deployment_targets, record.text);
+            else if (record.kind === 'risk') push_unique(risk_register, record.text);
+        }
+        state.project.active_goals = active_goals;
+        state.project.active_constraints = active_constraints;
+        state.project.current_architecture_summary = current_architecture_summary;
+        state.project.current_decisions = current_decisions;
+        state.project.unresolved_questions = unresolved_questions;
+        state.project.open_tasks = open_tasks;
+        state.project.coding_conventions = coding_conventions;
+        state.project.deployment_targets = deployment_targets;
+        state.project.risk_register = risk_register;
     }
 }
 
