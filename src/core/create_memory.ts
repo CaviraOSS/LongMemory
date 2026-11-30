@@ -172,6 +172,10 @@ export interface long_memory {
     getStats(): Promise<memory_stats>;
     recallMultilingual(query: crosslingual_recall_query): Promise<crosslingual_recall_result>;
     applyImportPlan(plan: HydrographImportPlan): Promise<hydrograph_import_result>;
+    // The vector applyImportPlan stores for a planned node with this content: the same provider,
+    // fallback and cache, and the same errors on a closed or read-only store. Passing it as the
+    // node's `vector` lets a caller embed before it builds the plan.
+    embedImportContent(content: string): Promise<number[] | null>;
     runDecay(params?: decay_cycle_params): Promise<decay_cycle_result>;
     reinforce(id: string, params?: reinforcement_params): Promise<HydroNode>;
     close(): Promise<void>;
@@ -311,6 +315,12 @@ export function create_memory(config: memory_config = {}): long_memory {
     const ensure_open = () => {
         if (closed) throw new Error('longmemory instance is closed');
     };
+    const assert_importable = () => {
+        ensure_open();
+        if (config.readonly === true) throw new Error('connector import is unavailable in readonly mode');
+    };
+    const embed_import_content = (content: string) =>
+        embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, content, detect_language(content).language ?? cfg.default_language, 'document');
     const deps = () => ({
         index: engine.index,
         world_graph: engine.worlds,
@@ -549,8 +559,7 @@ export function create_memory(config: memory_config = {}): long_memory {
             });
         },
         async applyImportPlan(plan) {
-            ensure_open();
-            if (config.readonly === true) throw new Error('connector import is unavailable in readonly mode');
+            assert_importable();
             if (!plan.connector_id || !plan.source_type || !plan.sync_item_id) throw new Error('connector plan identity is required');
             for (const node of plan.nodes_to_create) {
                 if (!node.source_type || !node.external_id || !node.recorded_at || !node.provenance) {
@@ -559,10 +568,7 @@ export function create_memory(config: memory_config = {}): long_memory {
             }
             // The import transaction is synchronous, so embed before entering it, as ingest() does.
             const vectors = new Map<(typeof plan.nodes_to_create)[number], number[] | null>();
-            for (const node of plan.nodes_to_create) {
-                const language = detect_language(node.content).language ?? cfg.default_language;
-                vectors.set(node, await embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, node.content, language, 'document'));
-            }
+            for (const node of plan.nodes_to_create) vectors.set(node, node.vector !== undefined ? node.vector : await embed_import_content(node.content));
             return import_transaction().run(() => {
                 const before_nodes = new Set(engine.graph.node_list().map((node) => node.id));
                 const before_edges = new Set(engine.graph.edge_list().map((edge) => edge.id));
@@ -768,6 +774,10 @@ export function create_memory(config: memory_config = {}): long_memory {
                     entity_ids: engine.resolver.entity_list().filter((entity) => !before_entities.has(entity.id)).map((entity) => entity.id),
                 };
             });
+        },
+        async embedImportContent(content) {
+            assert_importable();
+            return embed_import_content(content);
         },
         async runDecay(params = {}) {
             ensure_open();
