@@ -60,6 +60,7 @@ export type project_node_record = {
     text: string;
     status: string | null;
     at: number;
+    valid_from?: number;
 };
 
 export type project_source_link = project_source_summary & {
@@ -116,10 +117,24 @@ export class project_state {
         else this.sync_reports[prior] = kept;
     }
 
-    record(node: HydroNode, event: project_event, event_id: string): void {
+    record(node: HydroNode, event: project_event, event_id: string, replaced = false): void {
         const topic = event.topic ?? event.kind;
-        this.nodes.set(node.id, { node_id: node.id, event_id, kind: event.kind, topic, text: event.text, status: event.status ?? null, at: event.at ?? node.temporal.recorded_at });
-        if (event.status !== 'completed' && event.status !== 'resolved' && event.status !== 'stale') this.current_by_topic.set(`${event.kind}:${topic}`, node.id);
+        const at = event.at ?? node.temporal.recorded_at;
+        const valid_from = node.temporal.valid_from;
+        this.nodes.set(node.id, { node_id: node.id, event_id, kind: event.kind, topic, text: event.text, status: event.status ?? null, at, valid_from });
+        if (node.state.status === 'active' && node.temporal.superseded_at === null) {
+            const key = `${event.kind}:${topic}`;
+            const prior_id = this.current_by_topic.get(key);
+            const prior = prior_id ? this.nodes.get(prior_id) : undefined;
+            const prior_valid = prior?.valid_from ?? prior?.at ?? -Infinity;
+            const prior_at = prior?.at ?? -Infinity;
+            // A node that superseded the prior topic node always becomes current; otherwise match
+            // timeline_builder's (valid_from, recorded_at) ordering so live and hydrate agree.
+            if (replaced || !prior || valid_from > prior_valid || (valid_from === prior_valid && at >= prior_at)) {
+                this.current_by_topic.delete(key);
+                this.current_by_topic.set(key, node.id);
+            }
+        }
         const target = event.kind === 'decision' ? this.decision_nodes
             : event.kind === 'task' ? this.task_nodes
                 : event.kind === 'convention' || event.kind === 'preference' ? this.convention_nodes

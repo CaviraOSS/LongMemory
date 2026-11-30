@@ -180,3 +180,16 @@ test('GET /v1/timeline without permission parameters lists a memory longmemory_i
         await f.close();
     }
 });
+
+test('GET /v1/timeline with explicit permission_allow_private=false does not fall back to the default project', async () => {
+    const f = await start();
+    try {
+        const stored = await f.call('longmemory_ingest', { text: 'The rollout freeze starts every Friday at 17:00.', source: 'test' });
+        assert.equal(stored.error, undefined);
+        const timeline = await f.get('/v1/timeline?text=rollout%20freeze&permission_allow_private=false');
+        assert.ok(!JSON.stringify(timeline).includes(stored.body.memory_id),
+            `an explicit false permission context must not read the default project (${stored.body.memory_id})`);
+    } finally {
+        await f.close();
+    }
+});
