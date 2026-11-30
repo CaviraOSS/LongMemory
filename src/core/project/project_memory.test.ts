@@ -13,13 +13,15 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { default_connector_registry } from '../../connectors/registry.js';
+import { ConnectorRegistry } from '../connectors/connector_registry.js';
 import { public_permission } from '../connectors/permission.js';
 import type { SourceDocument } from '../connectors/source_document.js';
-import { createMemory } from '../create_memory.js';
+import { createMemory, type long_memory } from '../create_memory.js';
 import { project_memory } from './project_memory.js';
 import { project_state, type project_event } from './project_state.js';
 
@@ -145,6 +147,220 @@ test('the project summary an ingest keeps equals the summary a replay of the sam
     await memory.close();
 });
 
+// Holds the next import into memory until a later import has finished, as a slow embedding would,
+// so the write that started first finishes last. A later write that waits for the held one, as a
+// serialized write does, cannot finish first, so the hold also ends after 200 ms. Returns the log
+// of import starts and ends, each named by the kind of project event it writes.
+const hold_next_import = (memory: long_memory): string[] => {
+    const imports: string[] = [];
+    const original = memory.applyImportPlan.bind(memory);
+    let release = () => { };
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    memory.applyImportPlan = async (plan) => {
+        const kind = String(plan.nodes_to_create[0]?.metadata.project_event_kind ?? plan.sync_item_id);
+        imports.push(`start ${kind}`);
+        if (!held) {
+            held = true;
+            const timer = setTimeout(release, 200);
+            await released;
+            clearTimeout(timer);
+        }
+        const result = await original(plan);
+        imports.push(`end ${kind}`);
+        release();
+        return result;
+    };
+    return imports;
+};
+
+const replayed_summary = async (memory: long_memory) => {
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const { created_at: _created, updated_at: _updated, ...summary } = await new project_memory({ memory, ...config }).openProject(config);
+    return summary;
+};
+
+const kept_summary = (manager: project_memory) => {
+    const { created_at: _created, updated_at: _updated, ...summary } = manager.getProject('release');
+    return summary;
+};
+
+test('overlapping writes to one project run one at a time, in the order a replay of the store uses', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+    await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Seed decision.', topic: 'seed' });
+    await manager.ingestProjectEvent('release', { kind: 'task', text: 'Ship v2', topic: 'Ship v2', status: 'open' });
+
+    const decisions = hold_next_import(memory);
+    await Promise.all([
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Slow decision A.', topic: 'a' }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Fast decision B.', topic: 'b' }),
+    ]);
+    assert.deepEqual(decisions, ['start decision', 'end decision', 'start decision', 'end decision'], 'the second write must start its import only after the first one finished');
+    assert.deepEqual(kept_summary(manager).current_decisions, ['Seed decision.', 'Slow decision A.', 'Fast decision B.']);
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+
+    hold_next_import(memory);
+    await Promise.all([
+        manager.ingestProjectEvent('release', { kind: 'task', text: 'Ship v2', topic: 'Ship v2', status: 'completed' }),
+        manager.ingestProjectEvent('release', { kind: 'task', text: 'Ship v2', topic: 'Ship v2', status: 'open' }),
+    ]);
+    assert.deepEqual(kept_summary(manager).open_tasks, ['Ship v2'], 'the task reopened after it was completed');
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+    await memory.close();
+});
+
+test('a write that calls another write of the same manager runs it inline, and a concurrent write waits for the whole outer write', { timeout: 30_000 }, async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+
+    // createSkill writes the skill event, then registers its asset, which writes an asset event.
+    const imports = hold_next_import(memory);
+    const [skill] = await Promise.all([
+        manager.createSkill('release', { name: 'Release checklist', description: 'Steps before a release.', instructions: ['Tag the build.'], triggers: ['release'] }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Ship on Fridays.', topic: 'release day' }),
+    ]);
+    assert.equal(skill.version, 1);
+    assert.deepEqual(imports, ['start skill', 'end skill', 'start asset', 'end asset', 'start decision', 'end decision'],
+        'the decision must wait until the skill and the asset it registers are both written');
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+    await memory.close();
+});
+
+test('a write that fails does not stop the writes queued after it', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+    const original = memory.applyImportPlan.bind(memory);
+    let failures = 1;
+    memory.applyImportPlan = (plan) => failures-- > 0 ? Promise.reject(new Error('store unavailable')) : original(plan);
+
+    const [failed, written] = await Promise.allSettled([
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Lost decision.', topic: 'lost' }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Kept decision.', topic: 'kept' }),
+    ]);
+    assert.equal(failed.status, 'rejected');
+    assert.equal(written.status, 'fulfilled');
+    assert.deepEqual(kept_summary(manager).current_decisions, ['Kept decision.']);
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+    await memory.close();
+});
+
+const vector_of = (text: string): number[] => Array.from({ length: 8 }, (_, index) => ((text.charCodeAt(index % text.length) % 13) + 1) / 13);
+
+// Calls that each wait until a second call is in flight, then return the later call first. A call
+// that stays alone, as one does when writes embed one at a time, returns after 500 ms instead.
+const paired_calls = () => {
+    let in_flight = 0;
+    let most_in_flight = 0;
+    const waiting: Array<() => void> = [];
+    const pair = async () => {
+        in_flight += 1;
+        most_in_flight = Math.max(most_in_flight, in_flight);
+        await new Promise<void>((resolve) => {
+            waiting.push(resolve);
+            if (waiting.length === 2) {
+                waiting[1]();
+                setImmediate(waiting[0]);
+            } else setTimeout(resolve, 500);
+        });
+        in_flight -= 1;
+    };
+    return { pair, most_in_flight: () => most_in_flight };
+};
+
+test('overlapping ingests to one project embed at the same time and still apply in call order', async () => {
+    const calls = paired_calls();
+    let pairing = false;
+    const memory = createMemory({
+        store: 'memory',
+        embedding_provider: async (text: string) => {
+            if (pairing) await calls.pair();
+            return vector_of(text);
+        },
+    });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+    await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Seed decision.', topic: 'seed' });
+
+    pairing = true;
+    const [first, second] = await Promise.all([
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'First decision.', topic: 'first' }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Second decision.', topic: 'second' }),
+    ]);
+    pairing = false;
+    assert.equal(calls.most_in_flight(), 2, 'the second write must embed while the first one is still embedding');
+    assert.deepEqual(kept_summary(manager).current_decisions, ['Seed decision.', 'First decision.', 'Second decision.'],
+        'the writes must apply in the order they were called, although the second embedding finished first');
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+    assert.deepEqual((await memory.explain(first)).node?.vectors.semantic, vector_of('First decision.'), 'the stored vector is the one the provider returned');
+    assert.deepEqual((await memory.explain(second)).node?.vectors.semantic, vector_of('Second decision.'));
+    await memory.close();
+});
+
+test('a failed embedding fails only its own write and leaves the project state and the write queue as they were', async () => {
+    const memory = createMemory({
+        store: 'memory',
+        embedding_provider: async (text: string) => {
+            if (text === 'Unembeddable decision.') throw new Error('embedding provider unavailable');
+            return vector_of(text);
+        },
+    });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+
+    // The failing write's embedding fails while an earlier write still holds the queue.
+    hold_next_import(memory);
+    const [held, failed, after] = await Promise.allSettled([
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Held decision.', topic: 'held' }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Unembeddable decision.', topic: 'unembeddable' }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Later decision.', topic: 'later' }),
+    ]);
+    assert.equal(held.status, 'fulfilled');
+    assert.equal(after.status, 'fulfilled', 'a write queued after a failed embedding must still run');
+    assert.ok(failed.status === 'rejected' && failed.reason instanceof Error);
+    assert.equal(failed.reason.message, 'embedding provider unavailable', 'the write must fail with the provider\'s error');
+    assert.deepEqual(kept_summary(manager).current_decisions, ['Held decision.', 'Later decision.']);
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+    await memory.close();
+});
+
+test('overlapping first links of one connector both succeed and link it once', async () => {
+    const connects = paired_calls();
+    const registry = new ConnectorRegistry().register('slow_docs', (connector_config) => {
+        const connector = default_connector_registry.load('docs', connector_config);
+        const connect = connector.connect.bind(connector);
+        connector.connect = async (options) => {
+            await connects.pair();
+            return connect(options);
+        };
+        return connector;
+    });
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config, connector_registry: registry });
+    await manager.createProject(config);
+
+    const results = await Promise.allSettled([
+        manager.linkSourceIfAbsent('release', { connector_id: 'slow_docs' }),
+        manager.linkSourceIfAbsent('release', { connector_id: 'slow_docs' }),
+    ]);
+    assert.deepEqual(results.map((result) => result.status), ['fulfilled', 'fulfilled']);
+    assert.equal(connects.most_in_flight(), 2, 'both links must connect at the same time, outside the write queue');
+    assert.deepEqual(manager.getProject('release').linked_sources.map((source) => source.connector_id), ['slow_docs']);
+    await manager.linkSourceIfAbsent('release', { connector_id: 'slow_docs' });
+    assert.equal(manager.getProject('release').linked_sources.length, 1, 'a later link of a linked connector changes nothing');
+    await assert.rejects(manager.linkSourceToProject('release', { connector_id: 'slow_docs' }), /connector already linked to project release: slow_docs/);
+    await memory.close();
+});
+
 // Three documents for the docs connector, so every sync maps three import plans.
 const release_documents: SourceDocument[] = [1, 2, 3].map((index) => ({
     id: `release-note-${index}`, source_type: 'document', external_id: `release-note-${index}`, url: null, title: `Release note ${index}`, author: null,
@@ -173,5 +389,205 @@ test('repeated syncs of a connector keep only its latest report, without plans, 
     assert.deepEqual(kept.map((report) => ({ connector_id: report.connector_id, plans: report.plans.length })), [{ connector_id: 'docs', plans: 0 }],
         'the state must keep one report for the connector, without its plans');
     assert.equal(kept[0].started_at, reports[4].started_at, 'the report kept is the latest one');
+    await memory.close();
+});
+
+// A source fetch the test holds until it calls release(), or for 1 s at most. A write that waits
+// for the held sync, as one queued behind it would, cannot let the test release it first, so the
+// hold then ends by itself and ended_by() says so.
+const fetch_hold = () => {
+    let release = () => { };
+    const released = new Promise<'release'>((resolve) => { release = () => resolve('release'); });
+    let started = () => { };
+    const holding = new Promise<void>((resolve) => { started = resolve; });
+    let ended_by: 'release' | 'timeout' | null = null;
+    const hold = async () => {
+        started();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        ended_by = await Promise.race([released, new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), 1_000); })]);
+        clearTimeout(timer);
+    };
+    return { hold, holding, release, ended_by: () => ended_by };
+};
+
+// The docs connector over release_documents. Its next sync waits in next_fetch's hold before it
+// fetches, and fails instead when next_fetch_fails is set.
+let next_fetch: ReturnType<typeof fetch_hold> | null = null;
+let next_fetch_fails = false;
+const gated_registry = new ConnectorRegistry().register('gated_docs', () => {
+    const connector = default_connector_registry.load('docs');
+    const connect = connector.connect.bind(connector);
+    connector.connect = () => connect({ documents: release_documents });
+    const sync = connector.sync.bind(connector);
+    connector.sync = async function* (params) {
+        const hold = next_fetch;
+        next_fetch = null;
+        if (hold) await hold.hold();
+        if (next_fetch_fails) {
+            next_fetch_fails = false;
+            throw new Error('source unavailable');
+        }
+        yield* sync(params);
+    };
+    return connector;
+});
+
+const gated_project = async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config, connector_registry: gated_registry });
+    await manager.createProject(config);
+    await manager.linkSourceToProject('release', { connector_id: 'gated_docs' });
+    return { memory, manager };
+};
+
+test('a write to a project during a connector sync\'s fetch completes without waiting for the sync', async () => {
+    const { memory, manager } = await gated_project();
+    await manager.ingestProjectEvent('release', { kind: 'task', text: 'Ship v2', topic: 'Ship v2', status: 'open' });
+    const fetch = fetch_hold();
+    next_fetch = fetch;
+    const syncing = manager.syncProjectSource('release', 'gated_docs');
+    await fetch.holding;
+    await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Decided during the sync.', topic: 'during' });
+    await manager.ingestProjectEvent('release', { kind: 'task', text: 'Ship v2', topic: 'Ship v2', status: 'completed' });
+    fetch.release();
+    const report = await syncing;
+    assert.equal(fetch.ended_by(), 'release', 'the writes must finish while the sync is still fetching, not wait for the sync');
+    assert.equal(report.created, 3);
+    assert.equal((await manager.getAsset('release', 'asset:llm_wiki:gated_docs'))?.payload.node_count, report.node_ids.length, 'the sync must still register its asset');
+    assert.deepEqual(kept_summary(manager).current_decisions, ['Decided during the sync.']);
+    assert.deepEqual(kept_summary(manager).open_tasks, []);
+    // Links live only in the manager, so a replay lists none until a sync links the connector again.
+    const { linked_sources: _kept_links, ...kept } = kept_summary(manager);
+    const { linked_sources: _replayed_links, ...replayed } = await replayed_summary(memory);
+    assert.deepEqual(kept, replayed);
+    await memory.close();
+});
+
+test('overlapping syncs of one connector run one at a time, each from the cursor the one before it left', async () => {
+    const { memory, manager } = await gated_project();
+    const fetch = fetch_hold();
+    next_fetch = fetch;
+    const first = manager.syncProjectSource('release', 'gated_docs');
+    await fetch.holding;
+    const second = manager.syncProjectSource('release', 'gated_docs');
+    fetch.release();
+    const [one, two] = await Promise.all([first, second]);
+    assert.deepEqual([one.created, one.unchanged], [3, 0], 'the first sync imports the three documents');
+    assert.deepEqual([two.created, two.unchanged], [0, 3], 'the second sync must start from the cursor the first one advanced');
+    assert.ok(two.started_at >= one.completed_at, 'the second sync must start after the first one finished');
+    assert.equal((await manager.getAsset('release', 'asset:llm_wiki:gated_docs'))?.version, 1, 'only the first sync wrote nodes, so only it registers the asset');
+    await memory.close();
+});
+
+test('a connector sync that fails does not stop the next sync of that connector', async () => {
+    const { memory, manager } = await gated_project();
+    next_fetch_fails = true;
+    const [failed, synced] = await Promise.allSettled([
+        manager.syncProjectSource('release', 'gated_docs'),
+        manager.syncProjectSource('release', 'gated_docs'),
+    ]);
+    assert.ok(failed.status === 'rejected' && failed.reason instanceof Error);
+    assert.equal(failed.reason.message, 'source unavailable');
+    assert.ok(synced.status === 'fulfilled', 'the next sync must run after a failed one');
+    assert.equal(synced.value.created, 3);
+    await memory.close();
+});
+
+// A local source of two TypeScript files, one calling the other, through a connector whose next
+// sync fails right after the store applied its first item, as a source that drops part way would.
+const flaky_source = () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-project-flaky-source-'));
+    writeFileSync(join(directory, 'alpha.ts'), 'export function alphaRelease(): number {\n    return betaRelease() + 1;\n}\n');
+    writeFileSync(join(directory, 'beta.ts'), 'export function betaRelease(): number {\n    return 2;\n}\n');
+    let fail_next = false;
+    const registry = new ConnectorRegistry().register('flaky_local', () => {
+        const connector = default_connector_registry.load('local', { root: directory });
+        const sync = connector.sync.bind(connector);
+        connector.sync = async function* (params) {
+            const failing = fail_next;
+            fail_next = false;
+            for await (const item of sync(params)) {
+                yield item;
+                if (failing) throw new Error('source page 2 unavailable');
+            }
+        };
+        return connector;
+    });
+    return { registry, fail_next_sync: () => { fail_next = true; }, remove: () => rmSync(directory, { recursive: true, force: true }) };
+};
+
+// The code graph and conflicts a project manager reads.
+const code_reads = async (manager: project_memory) => ({
+    alpha: await manager.searchCodeSymbols('release', 'alphaRelease'),
+    beta: await manager.searchCodeSymbols('release', 'betaRelease'),
+    beta_callers: await manager.getCodeCallers('release', 'betaRelease'),
+    conflicts: (await manager.recallProject('release', { text: '', token_budget: 256 }, 'project_historical')).contradictions,
+});
+
+test('a connector sync that fails part way records what it imported, so the kept code graph equals a replay\'s after the next sync', async () => {
+    const source = flaky_source();
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    try {
+        const manager = new project_memory({ memory, ...config, connector_registry: source.registry });
+        await manager.createProject(config);
+        await manager.linkSourceToProject('release', { connector_id: 'flaky_local' });
+        source.fail_next_sync();
+        await assert.rejects(manager.syncProjectSource('release', 'flaky_local'), { message: 'source page 2 unavailable' }, 'the sync must fail with the source\'s error');
+        const next = await manager.syncProjectSource('release', 'flaky_local');
+        assert.ok(next.unchanged > 0, 'the cursor the failed sync advanced must make the next sync skip the item it imported');
+
+        const replay = new project_memory({ memory, ...config, connector_registry: source.registry });
+        await replay.openProject(config);
+        const replayed = await code_reads(replay);
+        assert.ok(replayed.alpha.length > 0 && replayed.beta.length > 0, 'a replay must find both files\' symbols');
+        assert.deepEqual(await code_reads(manager), replayed, 'the kept code graph and conflicts must equal a replay\'s');
+    } finally {
+        await memory.close();
+        source.remove();
+    }
+});
+
+test('a sync recorded after writes queued ahead of it never moves the project updated_at back', async () => {
+    let fetched = () => { };
+    const fetch_done = new Promise<void>((resolve) => { fetched = resolve; });
+    const registry = new ConnectorRegistry().register('docs_once', () => {
+        const connector = default_connector_registry.load('docs');
+        const connect = connector.connect.bind(connector);
+        connector.connect = () => connect({ documents: release_documents });
+        const sync = connector.sync.bind(connector);
+        connector.sync = async function* (params) {
+            yield* sync(params);
+            fetched();
+        };
+        return connector;
+    });
+    // The slow decision embeds until the sync has fetched, and 5 ms longer, so the decision queued
+    // behind it takes its time after the sync finished and before the sync is recorded.
+    const memory = createMemory({
+        store: 'memory',
+        embedding_provider: async (text: string) => {
+            if (text === 'Slow decision.') {
+                await fetch_done;
+                await new Promise((resolve) => setTimeout(resolve, 5));
+            }
+            return vector_of(text);
+        },
+    });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config, connector_registry: registry });
+    await manager.createProject(config);
+    await manager.linkSourceToProject('release', { connector_id: 'docs_once' });
+
+    const [, later, report] = await Promise.all([
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Slow decision.', topic: 'slow' }),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Later decision.', topic: 'later' }),
+        manager.syncProjectSource('release', 'docs_once', { dry_run: true }),
+    ]);
+    const later_at = (await memory.explain(later)).node?.temporal.recorded_at ?? Number.NaN;
+    assert.ok(report.completed_at < later_at, 'the test needs the sync to finish before the later decision takes its time');
+    const updated_at = manager.getProject('release').updated_at;
+    assert.ok(updated_at >= later_at, `recording the sync moved updated_at back from ${later_at} to ${updated_at}`);
     await memory.close();
 });

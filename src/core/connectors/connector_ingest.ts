@@ -52,7 +52,8 @@ export type connector_sync_report = {
     completed_at: number;
 };
 
-export async function sync_connector(connector: Connector, memory: long_memory, options: connector_sync_options = {}): Promise<connector_sync_report> {
+// memory needs only applyImportPlan, so a caller can observe each import the sync applies.
+export async function sync_connector(connector: Connector, memory: Pick<long_memory, 'applyImportPlan'>, options: connector_sync_options = {}): Promise<connector_sync_report> {
     const now = options.now ?? Date.now;
     const started_at = now();
     const mode = options.mode ?? 'incremental';

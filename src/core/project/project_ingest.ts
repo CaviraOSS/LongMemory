@@ -32,7 +32,7 @@ const event_world: Record<project_event['kind'], project_world_kind> = {
 
 const replace_by_default = new Set<project_event['kind']>(['architecture', 'decision', 'requirement', 'goal', 'constraint', 'task', 'preference', 'convention', 'deployment', 'agent_state', 'code_fact', 'skill', 'asset']);
 
-const event_plan = (project: ProjectWorld, state: project_state, event: project_event, at: number): { plan: HydrographImportPlan; event_id: string; node_id: string } => {
+const event_plan = (project: ProjectWorld, state: project_state, event: project_event, at: number, vector?: number[] | null): { plan: HydrographImportPlan; event_id: string; node_id: string } => {
     const topic = event.topic ?? event.kind;
     const event_id = event.id ?? `project-event:${hash_canonical([project.project_id, event.kind, topic, event.text, at]).slice(0, 24)}`;
     const checksum = event.checksum ?? hash_canonical([event.text, event.metadata ?? {}, event.commit ?? null, event.file_path ?? null]);
@@ -105,6 +105,7 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
             citation: { source_type: event.source_type ?? 'project_fact', external_id: event.external_id ?? event_id, url: event.url ?? null, repo: event.repo ?? null, branch: event.branch ?? null, commit: event.commit ?? null, file_path: event.file_path ?? null, line_start: event.line_start ?? null, line_end: event.line_end ?? null, checksum },
         },
         conflict_behavior: (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
+        vector,
     };
     const current = state.current_by_topic.get(`${event.kind}:${topic}`);
     // An identical event in the same millisecond plans the current node itself, which it must not supersede.
@@ -128,9 +129,10 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
     return { plan, event_id, node_id: node.id };
 };
 
-export async function ingest_project_event(memory: long_memory, project: ProjectWorld, state: project_state, event: project_event): Promise<string> {
+// vector, when given, is memory.embedImportContent(event.text), computed before the call.
+export async function ingest_project_event(memory: long_memory, project: ProjectWorld, state: project_state, event: project_event, vector?: number[] | null): Promise<string> {
     const at = event.at ?? Date.now();
-    const built = event_plan(project, state, event, at);
+    const built = event_plan(project, state, event, at, vector);
     await memory.applyImportPlan(built.plan);
     // The node id hashes the event and its time, so an identical event in the same millisecond
     // plans the node the first one created, and the import reuses it instead of creating one.
@@ -179,21 +181,60 @@ export function scope_connector_plan(project: ProjectWorld, link: project_source
     };
 }
 
-export async function sync_project_source(memory: long_memory, project: ProjectWorld, state: project_state, link: project_source_link, options: connector_sync_options = {}): Promise<connector_sync_report> {
-    const report = await sync_connector(link.connector, memory, {
-        ...options,
-        default_permission: project_permission(project.project_id),
-        transform_plan: (plan) => scope_connector_plan(project, link, plan),
-    });
-    state.record_sync(report);
-    link.last_synced_at = report.completed_at;
-    project.updated_at = report.completed_at;
-    for (const id of report.node_ids) {
+// What an import of a linked source left in the store: the ids of the nodes its plans created,
+// collected from the store as it applied each plan, and the sync's report, or the error that
+// stopped the import part way, after some plans may already have been applied.
+export type project_source_import =
+    | { ok: true; report: connector_sync_report; node_ids: string[] }
+    | { ok: false; error: unknown; node_ids: string[] };
+
+// Fetches the link's source and maps its changed items, scoped to the project; unless the sync is a
+// dry run, imports them into the store and advances the connector's cursor. It reads only the link
+// and the project's id and worlds, and changes no project state; record_project_sync records the
+// result, whether the import finished or failed.
+export async function import_project_source(memory: long_memory, project: ProjectWorld, link: project_source_link, options: connector_sync_options = {}): Promise<project_source_import> {
+    const node_ids: string[] = [];
+    const store = {
+        applyImportPlan: async (plan: HydrographImportPlan) => {
+            const applied = await memory.applyImportPlan(plan);
+            node_ids.push(...applied.node_ids);
+            return applied;
+        },
+    };
+    try {
+        const report = await sync_connector(link.connector, store, {
+            ...options,
+            default_permission: project_permission(project.project_id),
+            transform_plan: (plan) => scope_connector_plan(project, link, plan),
+        });
+        return { ok: true, report, node_ids };
+    } catch (error) {
+        return { ok: false, error, node_ids };
+    }
+}
+
+// Records an import of link in the project state: the connector nodes it wrote, also when it failed
+// part way, since the store and the connector's cursor keep them; and, when it finished, its report
+// as the connector's latest and the sync time. updated_at takes this call's time, never earlier
+// than the state shows.
+export async function record_project_sync(memory: long_memory, project: ProjectWorld, state: project_state, link: project_source_link, imported: project_source_import): Promise<void> {
+    if (imported.ok) {
+        state.record_sync(imported.report);
+        link.last_synced_at = imported.report.completed_at;
+    }
+    if (imported.ok || imported.node_ids.length) project.updated_at = Math.max(project.updated_at, Date.now());
+    for (const id of imported.node_ids) {
         const node = (await memory.explain(id)).node;
         if (!node) continue;
         state.nodes.set(id, { node_id: id, event_id: String(node.metadata.external_id ?? id), kind: 'connector', topic: String(node.metadata.title ?? node.content.summary), text: node.content.raw, status: node.state.status, at: node.temporal.recorded_at });
         const role = (node.metadata.analysis as Record<string, unknown> | undefined)?.role;
         if (role === 'source' || node.facets.procedural) state.code_nodes.add(id);
     }
-    return report;
+}
+
+export async function sync_project_source(memory: long_memory, project: ProjectWorld, state: project_state, link: project_source_link, options: connector_sync_options = {}): Promise<connector_sync_report> {
+    const imported = await import_project_source(memory, project, link, options);
+    await record_project_sync(memory, project, state, link, imported);
+    if (!imported.ok) throw imported.error;
+    return imported.report;
 }
