@@ -56,6 +56,10 @@ the end of this file for historical context.
 
 ### Fixes
 
+- The project summary (`longmemory://project/{project_id}/summary`) kept a
+  task in `open_tasks` after `longmemory_update_task_state` marked it
+  `completed`, `resolved` or `stale`, until the server restarted. A finished
+  task now leaves `open_tasks` at once, as a restarted server reports it.
 - Notes with newline-separated preferences or facts now keep each claim in
   stored summaries without splitting wrapped lines into separate statements.
 - Embedded project-scoped writes. `longmemory_ingest` with a `project_id`,
