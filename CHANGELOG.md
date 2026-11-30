@@ -73,13 +73,19 @@ the end of this file for historical context.
   summary, decisions and tasks could differ from what a restarted server
   reports. Writes to one project's state now run one at a time. An event
   ingest takes its place in call order and computes its embedding while it
-  waits, so simultaneous saves still embed in parallel; the new
-  `embedImportContent` and the optional `vector` of a planned node let a
-  caller embed before it builds an import plan. A connector sync fetches and
-  imports its source outside that queue and waits only to record what it
-  wrote, so saves during a sync do not wait for it; syncs through one
-  connector run one at a time, in call order. An implementation of the
-  `long_memory` interface outside this package must add
+  waits, so simultaneous saves still embed in parallel. Creating a skill,
+  registering an asset and the asset a sync registers do the same, since their
+  text comes from the call's input or the sync's link, so a save made
+  meanwhile does not wait for their embeddings. Binding or archiving a skill,
+  governing an asset and importing a session embed in their turn, since their
+  text comes from the stored skill or asset or depends on the project's
+  sessions. Creating a skill whose asset fails to embed no longer stores the
+  skill without its asset. The new `embedImportContent` and the optional
+  `vector` of a planned node let a caller embed before it builds an import
+  plan. A connector sync fetches and imports its source outside that queue and
+  waits only to record what it wrote, so saves during a sync do not wait for
+  it; syncs through one connector run one at a time, in call order. An
+  implementation of the `long_memory` interface outside this package must add
   `embedImportContent`, which a project manager calls for every event ingest.
 - A connector sync that failed part way, after the store applied some of its
   items and the connector's cursor advanced past them, left those items out of
