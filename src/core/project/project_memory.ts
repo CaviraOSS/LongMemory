@@ -478,18 +478,23 @@ export class project_memory {
         return code_symbols_from_nodes(nodes.filter((node): node is NonNullable<typeof node> => !!node && node.state.status === 'active'));
     }
 
+    // An ingest applies this to the event it writes, and a replay applies it to each current event in
+    // order, so both must reach the same summary. An event takes the place of the earlier event on its
+    // topic; a finished task removes that earlier text from the open tasks and adds nothing.
     private update_summary(state: project_state, event: project_event, prior_text: string | null): void {
+        const without_prior = (values: string[]) => prior_text ? values.filter((value) => value !== prior_text) : [...values];
         const replace = (values: string[]) => {
-            const next = prior_text ? values.filter((value) => value !== prior_text) : [...values];
+            const next = without_prior(values);
             if (!next.includes(event.text)) next.push(event.text);
             return next;
         };
+        const finished = ['completed', 'resolved', 'stale'].includes(event.status ?? 'open');
         if (event.kind === 'goal') state.project.active_goals = replace(state.project.active_goals);
         if (event.kind === 'constraint' || event.kind === 'requirement') state.project.active_constraints = replace(state.project.active_constraints);
         if (event.kind === 'architecture') state.project.current_architecture_summary = event.text;
         if (event.kind === 'decision') state.project.current_decisions = replace(state.project.current_decisions);
         if (event.kind === 'question') state.project.unresolved_questions = replace(state.project.unresolved_questions);
-        if (event.kind === 'task' && !['completed', 'resolved', 'stale'].includes(event.status ?? 'open')) state.project.open_tasks = replace(state.project.open_tasks);
+        if (event.kind === 'task') state.project.open_tasks = finished ? without_prior(state.project.open_tasks) : replace(state.project.open_tasks);
         if (event.kind === 'convention' || event.kind === 'preference') state.project.coding_conventions = replace(state.project.coding_conventions);
         if (event.kind === 'deployment') state.project.deployment_targets = replace(state.project.deployment_targets);
         if (event.kind === 'risk') state.project.risk_register = replace(state.project.risk_register);

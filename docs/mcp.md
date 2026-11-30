@@ -108,6 +108,9 @@ or else the name of the server process's working directory. A
 - `longmemory://world/{world_id}`
 - `longmemory://memory/{node_id}`
 
+The summary's `open_tasks` lists the tasks whose latest status is `open`,
+`active` or `blocked`; a task marked `completed`, `resolved` or `stale` leaves it.
+
 Direct memory, entity, and world reads enforce configured user and project
 scope. Denied candidates are removed from MCP diagnostic traces as well as
 result items.
