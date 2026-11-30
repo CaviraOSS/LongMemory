@@ -23,6 +23,7 @@ import type { HydrographImportPlan } from '../connectors/source_event.js';
 import { default_connector_registry } from '../../connectors/registry.js';
 import { get_project_context_packet, type project_context_packet } from './project_context.js';
 import { get_project_decisions, type project_decision } from './project_decisions.js';
+import { asset_event_text, skill_event_text } from './project_event_text.js';
 import { import_project_source, ingest_project_event, record_project_sync } from './project_ingest.js';
 import { recall_project_memory, type project_recall_mode, type project_recall_query, type project_recall_result } from './project_recall.js';
 import { project_state, type project_event, type project_source_link } from './project_state.js';
@@ -100,8 +101,12 @@ const empty_project = (config: project_config, contract: ProjectMemoryContract, 
     updated_at: at,
 });
 
-// The project managers whose write section the current asynchronous call runs inside.
-const write_sections = new AsyncLocalStorage<ReadonlySet<project_memory>>();
+// The vectors a write started embedding before its turn, by the text each one embeds.
+type turn_vectors = ReadonlyMap<string, Promise<number[] | null>>;
+
+// The project managers whose write section the current asynchronous call runs inside, each with the
+// vectors the write that holds the section started before its turn.
+const write_sections = new AsyncLocalStorage<ReadonlyMap<project_memory, turn_vectors>>();
 
 // Runs work once tail settles. Returns work's result and the queue's next tail, which settles with
 // it but holds neither its value nor its error, so a queue keeps no finished result alive.
@@ -198,26 +203,24 @@ export class project_memory {
         const state = this.state(project_id);
         // The event takes its place in the write queue when it is called, and its vector, which
         // depends only on its text, is computed while earlier writes run. Its turn awaits the
-        // vector, so a failed embedding fails this write before it reads any state; the catch only
-        // keeps that failure from counting as unhandled until the turn comes.
-        const vector = this.memory.embedImportContent(event.text);
-        vector.catch(() => undefined);
+        // vector, so a failed embedding fails this write before it reads any state.
         return this.serialized(async () => {
             const timed = { ...event, at: event.at ?? Date.now() };
-            const embedded = await vector;
+            const embedded = await this.turn_vector(event.text);
             const prior = state.current_by_topic.get(`${timed.kind}:${timed.topic ?? timed.kind}`);
             const prior_text = prior ? state.nodes.get(prior)?.text : null;
             const id = await ingest_project_event(this.memory, state.project, state, timed, embedded);
             this.update_summary(state, timed, prior_text ?? null);
             return id;
-        });
+        }, () => [event.text]);
     }
 
     // The sync fetches, maps and imports the source's items outside the write queue, since that
-    // reads only the link and the project's worlds, then records the nodes it wrote, the sync times
-    // and the source's asset in its turn. A sync that fails part way still records the nodes it
-    // wrote before it rethrows. Syncs through one connector run one at a time, in call order, since
-    // each starts from the cursor the one before it left.
+    // reads only the link and the project's worlds, and starts embedding the source's asset, whose
+    // text depends only on the link; it then records the nodes it wrote, the sync times and the
+    // asset in its turn. A sync that fails part way still records the nodes it wrote before it
+    // rethrows. Syncs through one connector run one at a time, in call order, since each starts
+    // from the cursor the one before it left.
     async syncProjectSource(project_id: string, connector_id: string, options: project_sync_options = {}): Promise<connector_sync_report> {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
@@ -225,6 +228,12 @@ export class project_memory {
         return this.in_connector_order(link.connector, async () => {
             if (options.current_ref !== undefined) link.current_ref = options.current_ref;
             const imported = await import_project_source(this.memory, state.project, link, options);
+            const asset = imported.ok && !imported.report.dry_run && imported.report.node_ids.length
+                && (link.world_kind === 'documents' || link.world_kind === 'repositories')
+                ? link.world_kind === 'documents'
+                    ? { type: 'llm_wiki' as const, description: `Structured document pages and linkable project knowledge from ${link.label}` }
+                    : { type: 'code_graph' as const, description: `Repository symbols, files, calls, and impact paths from ${link.label}` }
+                : null;
             return this.serialized(async () => {
                 await record_project_sync(this.memory, state.project, state, link, imported);
                 if (!imported.ok) throw imported.error;
@@ -234,16 +243,14 @@ export class project_memory {
                     summary.current_ref = link.current_ref;
                     summary.last_synced_at = report.completed_at;
                 }
-                if (!report.dry_run && report.node_ids.length && (link.world_kind === 'documents' || link.world_kind === 'repositories')) {
-                    const type = link.world_kind === 'documents' ? 'llm_wiki' as const : 'code_graph' as const;
+                if (asset) {
+                    const { type, description } = asset;
                     const asset_id = `asset:${type}:${connector_id}`;
                     const prior = await this.getAsset(project_id, asset_id);
                     // The asset takes its time in this turn, as every write does, not the import's
                     // completion time, which earlier writes in the queue may have passed.
                     await this.registerAsset(project_id, {
-                        asset_id, type, name: link.label, description: link.world_kind === 'documents'
-                            ? `Structured document pages and linkable project knowledge from ${link.label}`
-                            : `Repository symbols, files, calls, and impact paths from ${link.label}`,
+                        asset_id, type, name: link.label, description,
                         owner_id: 'project', source_type: link.source_type, source_ref: link.current_ref ?? connector_id,
                         content_ref: `longmemory://project/${encodeURIComponent(project_id)}/asset/${encodeURIComponent(asset_id)}`,
                         status: prior?.status ?? 'candidate', visibility: prior?.visibility ?? 'project', confidence: report.failures.length ? 0.6 : 0.9,
@@ -256,7 +263,7 @@ export class project_memory {
                     });
                 }
                 return report;
-            });
+            }, () => asset ? [asset_event_text(asset.type, link.label, asset.description)] : []);
         });
     }
 
@@ -300,9 +307,14 @@ export class project_memory {
         return get_project_tasks(this.memory, state);
     }
 
+    // The skill's event and its asset's event take their text from the input alone, so both start
+    // embedding before the write waits for its turn.
     createSkill(project_id: string, input: project_skill_input): Promise<project_skill> {
         this.state(project_id);
-        return this.serialized(() => create_project_skill(this, project_id, input));
+        return this.serialized(() => create_project_skill(this, project_id, input), () => [
+            skill_event_text(input.name, input.description, input.instructions),
+            asset_event_text('skill', input.name, input.description),
+        ]);
     }
 
     getSkill(project_id: string, skill_id: string): Promise<project_skill | null> {
@@ -369,9 +381,11 @@ export class project_memory {
         return list_project_sessions(this.memory, this.state(project_id));
     }
 
+    // The asset's event takes its text from the input alone, so it starts embedding before the write
+    // waits for its turn.
     registerAsset(project_id: string, input: memory_asset_input): Promise<memory_asset> {
         this.state(project_id);
-        return this.serialized(() => register_memory_asset(this, project_id, input));
+        return this.serialized(() => register_memory_asset(this, project_id, input), () => [asset_event_text(input.type, input.name, input.description)]);
     }
 
     getAsset(project_id: string, asset_id: string): Promise<memory_asset | null> {
@@ -451,14 +465,33 @@ export class project_memory {
 
     // Runs work once every earlier write to this manager has settled. Each write then reads the
     // prior event, picks what it supersedes, takes its time and updates the summary in one order,
-    // the order a replay of the store follows for events that take their time here. A write that
-    // another write of this manager calls runs inline instead of waiting for itself.
-    private serialized<T>(work: () => Promise<T>): Promise<T> {
+    // the order a replay of the store follows for events that take their time here. texts returns
+    // the event texts work ingests that depend only on the call's input: their embeddings start
+    // now, so they run while earlier writes do, and turn_vector hands them to work's ingests. A
+    // write that another write of this manager calls runs inline instead of waiting for itself; a
+    // text the outer write did not start embeds in the outer write's turn.
+    private serialized<T>(work: () => Promise<T>, texts: () => readonly string[] = () => []): Promise<T> {
         const held = write_sections.getStore();
         if (held?.has(this)) return work();
-        const [run, tail] = run_after(this.writes, () => write_sections.run(new Set([...(held ?? []), this]), work));
+        let early: readonly string[] = [];
+        // Input that breaks the types can make texts throw; none start early, and work rejects it.
+        try { early = texts(); } catch { early = []; }
+        const vectors = new Map(early.map((text) => [text, this.memory.embedImportContent(text)]));
+        // The turn awaits each vector; the catch only keeps a failed one from counting as unhandled
+        // until then, or when the turn refuses the write before it ingests that text.
+        for (const vector of vectors.values()) vector.catch(() => undefined);
+        const [run, tail] = run_after(this.writes, () => write_sections.run(new Map([...(held ?? []), [this, vectors]]), work));
         this.writes = tail;
         return run;
+    }
+
+    // The vector of text for an event the current turn ingests: the one its write started before the
+    // turn, or a new embedding for a text that depends on state the turn read. It first awaits every
+    // vector the write started, so a failed embedding fails the write before it stores its first event.
+    private async turn_vector(text: string): Promise<number[] | null> {
+        const started = write_sections.getStore()?.get(this) ?? new Map<string, Promise<number[] | null>>();
+        await Promise.all(started.values());
+        return started.get(text) ?? this.memory.embedImportContent(text);
     }
 
     // Runs work once every earlier sync through connector has settled, a failed one included, so

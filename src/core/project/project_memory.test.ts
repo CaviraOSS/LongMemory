@@ -22,7 +22,9 @@ import { ConnectorRegistry } from '../connectors/connector_registry.js';
 import { public_permission } from '../connectors/permission.js';
 import type { SourceDocument } from '../connectors/source_document.js';
 import { createMemory, type long_memory } from '../create_memory.js';
+import type { memory_asset_input } from './project_assets.js';
 import { project_memory } from './project_memory.js';
+import type { project_skill_input } from './project_skills.js';
 import { project_state, type project_event } from './project_state.js';
 
 // better-sqlite3 refuses `readonly` on a temporary database, so the read-only store has to be a
@@ -589,5 +591,165 @@ test('a sync recorded after writes queued ahead of it never moves the project up
     assert.ok(report.completed_at < later_at, 'the test needs the sync to finish before the later decision takes its time');
     const updated_at = manager.getProject('release').updated_at;
     assert.ok(updated_at >= later_at, `recording the sync moved updated_at back from ${later_at} to ${updated_at}`);
+    await memory.close();
+});
+
+// An embedding provider whose calls for the gated texts each wait until all of them are embedding
+// at once, or for 1 s when one of them does not start meanwhile, as when a write embeds only in its
+// turn behind another. Other texts embed at once. most_in_flight() is the largest number of gated
+// texts that were embedding at the same time.
+const gated_embedder = (gated: readonly string[]) => {
+    const in_flight = new Set<string>();
+    let most_in_flight = 0;
+    let open = () => { };
+    const all_started = new Promise<void>((resolve) => { open = resolve; });
+    const provider = async (text: string) => {
+        if (gated.includes(text)) {
+            in_flight.add(text);
+            most_in_flight = Math.max(most_in_flight, in_flight.size);
+            if (in_flight.size === gated.length) open();
+            let timer: NodeJS.Timeout | undefined;
+            await Promise.race([all_started, new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); })]);
+            clearTimeout(timer);
+            in_flight.delete(text);
+        }
+        return vector_of(text);
+    };
+    return { provider, most_in_flight: () => most_in_flight };
+};
+
+const release_skill = { name: 'Release checklist', description: 'Steps before a release.', instructions: ['Tag the build.'], triggers: ['release'] };
+const release_wiki = { type: 'llm_wiki' as const, name: 'Release wiki', description: 'Pages about releases.', owner_id: 'project', source_type: 'docs', content_ref: 'longmemory://release/wiki' };
+
+test('a save overlapping a skill write and an asset write does not wait for their embeddings', async () => {
+    // The texts the skill event, the skill's asset event, the asset event and the decision embed.
+    const embedder = gated_embedder([
+        'Release checklist\n\nSteps before a release.\n\n1. Tag the build.',
+        'skill: Release checklist\n\nSteps before a release.',
+        'llm_wiki: Release wiki\n\nPages about releases.',
+        'Ship on Fridays.',
+    ]);
+    const memory = createMemory({ store: 'memory', embedding_provider: embedder.provider });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+
+    const imports = hold_next_import(memory);
+    const [skill, wiki, decision] = await Promise.all([
+        manager.createSkill('release', release_skill),
+        manager.registerAsset('release', release_wiki),
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Ship on Fridays.', topic: 'release day' }),
+    ]);
+    assert.equal(embedder.most_in_flight(), 4, 'the skill, its asset, the asset and the decision must all embed before any of them waits for its turn');
+    assert.deepEqual(imports, ['start skill', 'end skill', 'start asset', 'end asset', 'start asset', 'end asset', 'start decision', 'end decision'],
+        'the writes must still apply one at a time, in call order');
+    const skill_asset = await manager.getAsset('release', `asset:skill:${skill.skill_id}`);
+    assert.deepEqual((await memory.explain(skill.node_id)).node?.vectors.semantic, vector_of('Release checklist\n\nSteps before a release.\n\n1. Tag the build.'));
+    assert.deepEqual((await memory.explain(skill_asset?.node_id ?? '')).node?.vectors.semantic, vector_of('skill: Release checklist\n\nSteps before a release.'));
+    assert.deepEqual((await memory.explain(wiki.node_id)).node?.vectors.semantic, vector_of('llm_wiki: Release wiki\n\nPages about releases.'));
+    assert.deepEqual((await memory.explain(decision)).node?.vectors.semantic, vector_of('Ship on Fridays.'));
+    assert.deepEqual(kept_summary(manager), await replayed_summary(memory));
+    await memory.close();
+});
+
+test('a connector sync embeds the asset it registers before it waits for its turn', async () => {
+    const asset_text = 'llm_wiki: docs\n\nStructured document pages and linkable project knowledge from docs';
+    const embedder = gated_embedder(['Earlier decision.', asset_text]);
+    const memory = createMemory({ store: 'memory', embedding_provider: embedder.provider });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+    await manager.linkSourceToProject('release', { connector_id: 'docs', config: { documents: release_documents } });
+
+    // The decision holds the queue while it embeds, so the sync's turn comes after it.
+    const [, report] = await Promise.all([
+        manager.ingestProjectEvent('release', { kind: 'decision', text: 'Earlier decision.', topic: 'earlier' }),
+        manager.syncProjectSource('release', 'docs'),
+    ]);
+    assert.ok(report.node_ids.length > 0, 'the sync must import nodes, so it registers its asset');
+    assert.equal(embedder.most_in_flight(), 2, 'the sync\'s asset must embed while the decision queued ahead of it is still embedding');
+    const asset = await manager.getAsset('release', 'asset:llm_wiki:docs');
+    assert.deepEqual((await memory.explain(asset?.node_id ?? '')).node?.vectors.semantic, vector_of(asset_text));
+    // Links live only in the manager, so a replay lists none until a sync links the connector again.
+    const { linked_sources: _kept_links, ...kept } = kept_summary(manager);
+    const { linked_sources: _replayed_links, ...replayed } = await replayed_summary(memory);
+    assert.deepEqual(kept, replayed);
+    await memory.close();
+});
+
+// Every read of a project that depends on its kept state or on the skills and assets in the store.
+// The context's recall scores decay with the time of the read, so they are left out.
+const derived_reads = async (manager: project_memory) => ({
+    summary: kept_summary(manager),
+    decisions: await manager.getProjectDecisions('release'),
+    tasks: await manager.getProjectTasks('release'),
+    skills: await manager.listSkills('release', true),
+    matches: await manager.matchSkills('release', 'release checklist', 'builder'),
+    assets: await manager.listAssets('release', true),
+    loadout: await manager.resolveAssetLoadout('release', { query: 'release checklist', agent_id: 'builder', include_unbound: true, now: 1_790_000_000_000 }),
+    context: JSON.parse(JSON.stringify(await manager.getProjectContext('release', 'release checklist', 2048, 'builder'), (key, value: unknown) => key === 'score' ? undefined : value)) as unknown,
+});
+
+test('after skill and asset writes, failed embeddings included, every read of the kept state equals a rebuild from the store', async () => {
+    let failing: string | null = null;
+    const memory = createMemory({
+        store: 'memory',
+        embedding_provider: async (text: string) => {
+            if (text === failing) throw new Error('embedding provider unavailable');
+            return vector_of(text);
+        },
+    });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+    await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Ship on Fridays.', topic: 'release day' });
+    await manager.ingestProjectEvent('release', { kind: 'task', text: 'Write the release notes', topic: 'notes', status: 'open' });
+
+    const skill = await manager.createSkill('release', { ...release_skill, agent_ids: ['builder'] });
+    await manager.createSkill('release', { ...release_skill, instructions: ['Tag the build.', 'Publish the notes.'] });
+    await manager.bindSkill('release', skill.skill_id, ['builder', 'reviewer']);
+    const hotfix = await manager.createSkill('release', { name: 'Hotfix', description: 'Patch a release.', instructions: ['Branch from the tag.'], triggers: ['hotfix'] });
+    await manager.archiveSkill('release', hotfix.skill_id);
+    const wiki = await manager.registerAsset('release', release_wiki);
+    await manager.governAsset('release', wiki.asset_id, { status: 'approved', description: 'Approved pages about releases.' });
+
+    // A skill whose asset fails to embed and an asset that fails to embed store nothing.
+    failing = 'skill: Rollback\n\nUndo a release.';
+    await assert.rejects(
+        manager.createSkill('release', { skill_id: 'skill:rollback', name: 'Rollback', description: 'Undo a release.', instructions: ['Revert the tag.'], triggers: ['rollback'] }),
+        /embedding provider unavailable/,
+    );
+    failing = 'llm_wiki: Broken wiki\n\nPages that fail to embed.';
+    await assert.rejects(manager.registerAsset('release', { ...release_wiki, asset_id: 'asset:broken', name: 'Broken wiki', description: 'Pages that fail to embed.' }), /embedding provider unavailable/);
+    failing = null;
+    assert.equal(await manager.getSkill('release', 'skill:rollback'), null, 'a skill write whose embedding failed must store no skill');
+    assert.equal(await manager.getAsset('release', 'asset:broken'), null, 'an asset write whose embedding failed must store no asset');
+    await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Freeze on Thursdays.', topic: 'freeze' });
+
+    const kept = await derived_reads(manager);
+    assert.equal(kept.skills.length, 2);
+    assert.equal(kept.assets.length, 3);
+    const rebuilt = new project_memory({ memory, ...config });
+    await rebuilt.openProject(config);
+    assert.deepEqual(kept, await derived_reads(rebuilt), 'every read of the kept state must equal the same read of a rebuild from the store');
+    await memory.close();
+});
+
+// Input that breaks the types, as from an untyped caller, must still reach the write's own
+// validation: a promise that rejects with its error, never an exception thrown at the call.
+test('malformed skill and asset input rejects with the write\'s validation error instead of throwing at the call', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
+    const manager = new project_memory({ memory, ...config });
+    await manager.createProject(config);
+
+    let skill: Promise<unknown> | undefined;
+    assert.doesNotThrow(() => { skill = manager.createSkill('release', { name: '', description: 'd', triggers: ['t'] } as unknown as project_skill_input); });
+    await assert.rejects(skill as Promise<unknown>, /^Error: skill name is required$/);
+    let asset: Promise<unknown> | undefined;
+    assert.doesNotThrow(() => {
+        asset = manager.registerAsset('release', { type: 'bogus', description: 'd', owner_id: 'o', source_type: 's', content_ref: 'c' } as unknown as memory_asset_input);
+    });
+    await assert.rejects(asset as Promise<unknown>, /^Error: asset type must be one of chat_memory, skill, llm_wiki, code_graph$/);
     await memory.close();
 });
