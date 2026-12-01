@@ -16,11 +16,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { create_space_catalog, type catalog_identity } from '../../control/space_catalog.js';
 import { control_db } from '../../control/control_db.js';
 import { mcp_runtime } from '../runtime.js';
 import { register_ingest_tool } from './ingest.js';
+import { register_recall_tool } from './recall.js';
 import { register_remember_decision_tool } from './remember_decision.js';
 import { register_update_task_state_tool } from './update_task_state.js';
 import { register_manage_skill_tool } from './manage_skill.js';
@@ -94,6 +95,7 @@ test('a member writes to team core and readers do not see it from personal', asy
     const runtime = f.runtime();
     const { server, tools } = capture_server();
     register_ingest_tool(server, runtime);
+    register_recall_tool(server, runtime);
 
     const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
     const result = parse(await ingest({ text: 'team deploy runbook', source: 'test', space: 'team:core' }));
@@ -101,10 +103,9 @@ test('a member writes to team core and readers do not see it from personal', asy
     assert.equal(result.space_label, 'Core');
     assert.ok(result.memory_id);
 
-    const core = runtime.for_space('team:core');
-    const personal = runtime.for_space('personal');
-    const core_hits = await core.memory.recall({ text: 'deploy', mode: 'strict', token_budget: 256, permission_context: { user_id: 'alice', project_ids: [], allow_private: true } }) as { items?: unknown[] };
-    const personal_hits = await personal.memory.recall({ text: 'deploy', mode: 'strict', token_budget: 256, permission_context: { user_id: 'alice', project_ids: [], allow_private: true } }) as { items?: unknown[] };
+    const recall = tools.find((tool) => tool.name === 'longmemory_recall')!.handler;
+    const core_hits = parse(await recall({ query: 'deploy', mode: 'strict', token_budget: 256, space: 'team:core' }));
+    const personal_hits = parse(await recall({ query: 'deploy', mode: 'strict', token_budget: 256, space: 'personal' }));
     assert.ok((core_hits.items ?? []).length > 0);
     assert.equal((personal_hits.items ?? []).length, 0);
     await f.close();
@@ -165,5 +166,35 @@ test('the first write creates the project hierarchy that a read did not', async 
     assert.ok(worlds.some((world) => world.metadata.project_id === 'release' && world.metadata.hierarchy === 'project'));
     const project = await runtime.find_project('release');
     assert.equal(project?.getProject('release').project_id, 'release');
+    await f.close();
+});
+test('two identical ingests without project_id in the same millisecond return the same memory', async () => {
+    const f = fixture();
+    const runtime = f.runtime();
+    const { server, tools } = capture_server();
+    register_ingest_tool(server, runtime);
+    const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
+    const now = mock.method(Date, 'now', () => 1_790_000_000_000);
+    try {
+        const input = { text: 'The release artifact is signed before tagging.', source: 'test' };
+        const [first, second] = await Promise.all([ingest(input), ingest(input)]);
+        assert.equal(parse(second).memory_id, parse(first).memory_id, 'an identical repeat should return the memory the first ingest wrote');
+    } finally {
+        now.mock.restore();
+        await f.close();
+    }
+});
+
+test('an ingest without project_id audits the default project it wrote to', async () => {
+    const f = fixture();
+    const runtime = f.runtime();
+    const { server, tools } = capture_server();
+    register_ingest_tool(server, runtime);
+    const ingest = tools.find((tool) => tool.name === 'longmemory_ingest')!.handler;
+    const reply = parse(await ingest({ text: 'The release artifact is signed before tagging.', source: 'test' }));
+    assert.equal(typeof reply.project_id, 'string');
+    const entry = runtime.audit.entries().at(-1);
+    assert.equal(entry?.tool, 'longmemory_ingest');
+    assert.equal(entry?.project_id, reply.project_id, 'the audit entry must name the project the ingest wrote');
     await f.close();
 });

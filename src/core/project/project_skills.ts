@@ -15,6 +15,7 @@
 
 import { hash_canonical } from '../hash/content_hash.js';
 import type { HydroNode } from '../types/hydro_node.js';
+import { skill_event_text } from './project_event_text.js';
 import type { project_memory } from './project_memory.js';
 
 export type project_skill_visibility = 'private' | 'project' | 'team' | 'restricted';
@@ -132,7 +133,7 @@ export const create_project_skill = async (manager: project_memory, project_id: 
     const skill_resources = (input.resources ?? []).map((resource) => ({ ...resource, path: resource.path.trim() })).filter((resource) => resource.path);
     const agent_ids = [...new Set((input.agent_ids ?? []).map((value) => value.trim()).filter(Boolean))];
     await manager.ingestProjectEvent(project_id, {
-        kind: 'skill', topic: skill_id, text: `${name}\n\n${description}\n\n${instructions.map((step, index) => `${index + 1}. ${step}`).join('\n')}`,
+        kind: 'skill', topic: skill_id, text: skill_event_text(name, description, instructions),
         at, subjective: true, replace_current: true, source_type: input.source_type ?? 'skill_library', source_id: input.source_id ?? input.owner ?? 'project-skill', owner: input.owner,
         metadata: {
             skill_id, skill_name: name, skill_description: description, skill_version: version, skill_status: 'active',

@@ -21,7 +21,8 @@ import { create_space_catalog, type catalog_identity } from '../control/space_ca
 import { control_db } from '../control/control_db.js';
 import { control_error } from '../control/errors.js';
 import { createMemory } from '../core/create_memory.js';
-import { mcp_runtime } from './runtime.js';
+import { project_memory } from '../core/project/project_memory.js';
+import { mcp_project_cache, mcp_runtime } from './runtime.js';
 import { create_tool_allowlist } from './security/tool_allowlist.js';
 
 const is_control_error = (code: control_error['code']) =>
@@ -191,6 +192,67 @@ test('project cache is keyed by space and project', async () => {
     assert.equal(await child.find_project('release'), team);
     assert.equal((await core.memory.listWorlds()).length, team_world_count);
     await fixture.close();
+});
+
+test('runtimes sharing a project cache build a project once per store, even when they miss at the same time', async (t) => {
+    const fixture = make_catalog_fixture();
+    const created = t.mock.method(project_memory.prototype, 'createProject');
+    const cache = new mcp_project_cache();
+    const runtime = (identity: catalog_identity) => new mcp_runtime({ catalog: fixture.catalog, identity, tenant_id: 'default', project_cache: cache });
+    try {
+        // Neither call awaits before the other starts, so both miss the cache.
+        const [first, second] = await Promise.all([runtime(fixture.alice).project('release'), runtime(fixture.alice).project('release')]);
+        assert.equal(first, second, 'two requests into one store must get the same project state');
+        assert.equal(created.mock.callCount(), 1, 'concurrent misses must share one build');
+        assert.equal(await runtime(fixture.alice).find_project('release'), first, 'a later read must use the shared project state');
+
+        const bob = await runtime(fixture.bob).project('release');
+        const team = await runtime(fixture.alice).for_space('team:core').project('release');
+        assert.notEqual(bob, first, 'another user\'s personal store must get its own project state');
+        assert.notEqual(team, first, 'a team store must get its own project state');
+        assert.equal(bob.memory, fixture.catalog.memory_for(fixture.catalog.spaces(fixture.bob)[0]));
+        assert.equal(created.mock.callCount(), 3);
+    } finally {
+        await cache.close();
+        await fixture.close();
+    }
+});
+
+test('a project cache retries a build that failed instead of keeping the failure', async (t) => {
+    const fixture = make_catalog_fixture();
+    const cache = new mcp_project_cache();
+    const runtime = () => new mcp_runtime({ catalog: fixture.catalog, identity: fixture.alice, tenant_id: 'default', project_cache: cache });
+    t.mock.method(project_memory.prototype, 'createProject', () => Promise.reject(new Error('store unavailable')), { times: 1 });
+    try {
+        await assert.rejects(runtime().project('release'), /store unavailable/);
+        const manager = await runtime().project('release');
+        assert.equal(manager.getProject('release').project_id, 'release', 'the next request must build the project again');
+    } finally {
+        await cache.close();
+        await fixture.close();
+    }
+});
+
+test('closing a runtime leaves the shared project state open; closing the cache closes it once', async (t) => {
+    const fixture = make_catalog_fixture();
+    const closed = t.mock.method(project_memory.prototype, 'close');
+    const cache = new mcp_project_cache();
+    const runtime = () => new mcp_runtime({ catalog: fixture.catalog, identity: fixture.alice, tenant_id: 'default', project_cache: cache });
+    try {
+        const request = runtime();
+        const shared = await request.project('release');
+        await request.close();
+        assert.equal(closed.mock.callCount(), 0, 'a request runtime must not close project state other requests share');
+        assert.equal(await runtime().project('release'), shared);
+
+        await cache.close();
+        await cache.close();
+        assert.equal(closed.mock.callCount(), 1, 'the cache must close each project state once');
+        assert.notEqual(await runtime().project('release'), shared, 'a closed cache keeps no project state');
+    } finally {
+        await cache.close();
+        await fixture.close();
+    }
 });
 
 test('legacy construction still exposes one personal space and the same access', async () => {

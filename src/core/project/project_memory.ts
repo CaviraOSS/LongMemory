@@ -13,6 +13,7 @@
  */
 
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { create_memory, type memory_explanation, type long_memory } from '../create_memory.js';
 import type { World } from '../types/world.js';
 import type { Connector, connector_config } from '../connectors/connector.js';
@@ -22,7 +23,8 @@ import type { HydrographImportPlan } from '../connectors/source_event.js';
 import { default_connector_registry } from '../../connectors/registry.js';
 import { get_project_context_packet, type project_context_packet } from './project_context.js';
 import { get_project_decisions, type project_decision } from './project_decisions.js';
-import { ingest_project_event, sync_project_source } from './project_ingest.js';
+import { asset_event_text, skill_event_text } from './project_event_text.js';
+import { import_project_source, ingest_project_event_checked, record_project_sync } from './project_ingest.js';
 import { recall_project_memory, type project_recall_mode, type project_recall_query, type project_recall_result } from './project_recall.js';
 import { project_state, type project_event, type project_source_link } from './project_state.js';
 import { get_project_tasks, type project_task } from './project_tasks.js';
@@ -99,6 +101,20 @@ const empty_project = (config: project_config, contract: ProjectMemoryContract, 
     updated_at: at,
 });
 
+// The vectors a write started embedding before its turn, by the text each one embeds.
+type turn_vectors = ReadonlyMap<string, Promise<number[] | null>>;
+
+// The project managers whose write section the current asynchronous call runs inside, each with the
+// vectors the write that holds the section started before its turn.
+const write_sections = new AsyncLocalStorage<ReadonlyMap<project_memory, turn_vectors>>();
+
+// Runs work once tail settles. Returns work's result and the queue's next tail, which settles with
+// it but holds neither its value nor its error, so a queue keeps no finished result alive.
+const run_after = <T>(tail: Promise<void>, work: () => Promise<T>): [Promise<T>, Promise<void>] => {
+    const run = tail.then(work);
+    return [run, run.then(() => undefined, () => undefined)];
+};
+
 export class project_memory {
     readonly memory: long_memory;
     readonly connector_registry: ConnectorRegistry;
@@ -106,6 +122,9 @@ export class project_memory {
     private readonly owns_memory: boolean;
     private readonly max_context_tokens: number;
     private readonly readonly: boolean;
+    private writes: Promise<void> = Promise.resolve();
+    private readonly connector_syncs = new WeakMap<Connector, Promise<void>>();
+    private readonly ref_versions = new WeakMap<project_source_link, number>();
 
     constructor(config: project_memory_config) {
         this.memory = config.memory ?? create_memory({
@@ -121,125 +140,147 @@ export class project_memory {
         this.readonly = config.readonly ?? false;
     }
 
-    async createProject(config: project_config): Promise<ProjectWorld> {
-        if (this.states.has(config.project_id)) return this.states.get(config.project_id)!.project;
-        const at = config.created_at ?? Date.now();
-        const contract = { ...default_project_contract(), ...(config.contract ?? {}) };
-        let worlds = await this.memory.listWorlds();
-        const existing = worlds.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
-        if (!existing) {
-            if (this.readonly) throw new Error(`project hierarchy does not exist and the memory is read-only: ${config.project_id}`);
-            const plan: HydrographImportPlan = {
-                connector_id: `project:${config.project_id}`,
-                source_type: 'project_system',
-                sync_item_id: `project-create:${config.project_id}`,
-                recorded_at: at,
-                nodes_to_create: [],
-                edges_to_create: [],
-                worlds_to_create: project_hierarchy(config, contract, at),
-                entities_to_resolve: [],
-                grounding_refs: [],
-                contracts: [],
-                provenance: [],
-                deletion_or_supersession_actions: [],
-                checksum: `project:${config.project_id}:${at}`,
-                warnings: [],
-            };
-            await this.memory.applyImportPlan(plan);
-            worlds = await this.memory.listWorlds();
-        }
-        return this.build_state(config, contract, at, worlds, !this.readonly);
+    createProject(config: project_config): Promise<ProjectWorld> {
+        return this.serialized(async () => {
+            if (this.states.has(config.project_id)) return this.states.get(config.project_id)!.project;
+            const at = config.created_at ?? Date.now();
+            const contract = { ...default_project_contract(), ...(config.contract ?? {}) };
+            let worlds = await this.memory.listWorlds();
+            const existing = worlds.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
+            if (!existing) {
+                if (this.readonly) throw new Error(`project hierarchy does not exist and the memory is read-only: ${config.project_id}`);
+                const plan: HydrographImportPlan = {
+                    connector_id: `project:${config.project_id}`,
+                    source_type: 'project_system',
+                    sync_item_id: `project-create:${config.project_id}`,
+                    recorded_at: at,
+                    nodes_to_create: [],
+                    edges_to_create: [],
+                    worlds_to_create: project_hierarchy(config, contract, at),
+                    entities_to_resolve: [],
+                    grounding_refs: [],
+                    contracts: [],
+                    provenance: [],
+                    deletion_or_supersession_actions: [],
+                    checksum: `project:${config.project_id}:${at}`,
+                    warnings: [],
+                };
+                await this.memory.applyImportPlan(plan);
+                worlds = await this.memory.listWorlds();
+            }
+            return this.build_state(config, contract, at, worlds, !this.readonly);
+        });
     }
 
     // Reads open an existing hierarchy without retaining a creation path: only createProject may
     // apply the initial plan or upgrade worlds that a previous version did not create.
-    async openProject(config: project_config): Promise<ProjectWorld> {
-        if (this.states.has(config.project_id)) return this.states.get(config.project_id)!.project;
-        const at = config.created_at ?? Date.now();
-        const contract = { ...default_project_contract(), ...(config.contract ?? {}) };
-        const worlds = await this.memory.listWorlds();
-        const existing = worlds.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
-        if (!existing) throw new Error(`project hierarchy does not exist: ${config.project_id}`);
-        return this.build_state(config, contract, at, worlds, false);
+    openProject(config: project_config): Promise<ProjectWorld> {
+        return this.serialized(async () => {
+            if (this.states.has(config.project_id)) return this.states.get(config.project_id)!.project;
+            const at = config.created_at ?? Date.now();
+            const contract = { ...default_project_contract(), ...(config.contract ?? {}) };
+            const worlds = await this.memory.listWorlds();
+            const existing = worlds.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
+            if (!existing) throw new Error(`project hierarchy does not exist: ${config.project_id}`);
+            return this.build_state(config, contract, at, worlds, false);
+        });
     }
 
     getProject(project_id: string): ProjectWorld {
         return this.state(project_id).project;
     }
 
-    async linkSourceToProject(project_id: string, source: project_source_input): Promise<ProjectWorld> {
-        const state = this.state(project_id);
-        if (state.sources.has(source.connector_id)) throw new Error(`connector already linked to project ${project_id}: ${source.connector_id}`);
-        const connector = source.connector ?? this.connector_registry.load(source.connector_id, source.config ?? {});
-        await connector.connect(source.config ?? {});
-        if (!await connector.testConnection()) throw new Error(`connector connection failed: ${source.connector_id}`);
-        const linked_at = Date.now();
-        const link: project_source_link = {
-            connector_id: source.connector_id,
-            source_type: connector.source_type,
-            label: source.label ?? source.connector_id,
-            current_ref: source.current_ref ?? null,
-            linked_at,
-            last_synced_at: null,
-            connector,
-            world_kind: source.world_kind ?? source_world(source.connector_id),
-        };
-        state.sources.set(source.connector_id, link);
-        state.project.linked_sources.push({ connector_id: link.connector_id, source_type: link.source_type, label: link.label, current_ref: link.current_ref, linked_at, last_synced_at: null });
-        state.project.updated_at = linked_at;
-        return state.project;
+    linkSourceToProject(project_id: string, source: project_source_input): Promise<ProjectWorld> {
+        return this.link_source(project_id, source, false);
+    }
+
+    // Links the source unless the project already links its connector, and returns the project
+    // either way, so overlapping first syncs of one connector all succeed and link it once.
+    linkSourceIfAbsent(project_id: string, source: project_source_input): Promise<ProjectWorld> {
+        return this.link_source(project_id, source, true);
     }
 
     async ingestProjectEvent(project_id: string, event: project_event): Promise<string> {
         const state = this.state(project_id);
-        const prior = state.current_by_topic.get(`${event.kind}:${event.topic ?? event.kind}`);
-        const prior_text = prior ? state.nodes.get(prior)?.text : null;
-        const id = await ingest_project_event(this.memory, state.project, state, event);
-        this.update_summary(state, event, prior_text ?? null);
-        return id;
+        // The event takes its place in the write queue when it is called, and its vector, which
+        // depends only on its text, is computed while earlier writes run. Its turn awaits the
+        // vector, so a failed embedding fails this write before it reads any state.
+        return this.serialized(async () => {
+            const timed = { ...event, at: event.at ?? Date.now() };
+            const embedded = await this.turn_vector(event.text);
+            const { id, reused } = await ingest_project_event_checked(this.memory, state.project, state, timed, embedded);
+            if (!reused) this.rebuild_summary(state);
+            return id;
+        }, () => [event.text]);
     }
 
+    // The sync fetches, maps and imports the source's items outside the write queue, since that
+    // reads only the link and the project's worlds, and starts embedding the source's asset, whose
+    // text depends only on the link; it then records the nodes it wrote, the sync times and the
+    // asset in its turn. A sync that fails part way still records the nodes it wrote before it
+    // rethrows. Syncs through one connector run one at a time, in call order, since each starts
+    // from the cursor the one before it left.
     async syncProjectSource(project_id: string, connector_id: string, options: project_sync_options = {}): Promise<connector_sync_report> {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
         if (!link) throw new Error(`connector is not linked to project ${project_id}: ${connector_id}`);
-        if (options.current_ref !== undefined) link.current_ref = options.current_ref;
-        const report = await sync_project_source(this.memory, state.project, state, link, options);
-        const summary = state.project.linked_sources.find((item) => item.connector_id === connector_id);
-        if (summary) {
-            summary.current_ref = link.current_ref;
-            summary.last_synced_at = report.completed_at;
-        }
-        if (!report.dry_run && report.node_ids.length && (link.world_kind === 'documents' || link.world_kind === 'repositories')) {
-            const type = link.world_kind === 'documents' ? 'llm_wiki' as const : 'code_graph' as const;
-            const asset_id = `asset:${type}:${connector_id}`;
-            const prior = await this.getAsset(project_id, asset_id);
-            await this.registerAsset(project_id, {
-                asset_id, type, name: link.label, description: link.world_kind === 'documents'
-                    ? `Structured document pages and linkable project knowledge from ${link.label}`
-                    : `Repository symbols, files, calls, and impact paths from ${link.label}`,
-                owner_id: 'project', source_type: link.source_type, source_ref: link.current_ref ?? connector_id,
-                content_ref: `longmemory://project/${encodeURIComponent(project_id)}/asset/${encodeURIComponent(asset_id)}`,
-                status: prior?.status ?? 'candidate', visibility: prior?.visibility ?? 'project', confidence: report.failures.length ? 0.6 : 0.9,
-                labels: [connector_id, link.source_type, link.world_kind],
-                payload: {
-                    connector_id, world_id: state.project.world_ids[link.world_kind], snapshot_ref: link.current_ref,
-                    node_count: report.node_ids.length, tool_name: type === 'llm_wiki' ? 'longmemory_project_context' : 'longmemory_code_graph',
-                },
-                metadata: { sync_completed_at: report.completed_at, failure_count: report.failures.length }, at: report.completed_at,
-            });
-        }
-        return report;
+        const version_before = this.ref_versions.get(link) ?? 0;
+        return this.in_connector_order(link.connector, async () => {
+            const next_ref = options.current_ref !== undefined ? options.current_ref : link.current_ref;
+            const effective = options.current_ref !== undefined ? { ...link, current_ref: next_ref } : link;
+            const imported = await import_project_source(this.memory, state.project, effective, options);
+            const asset = imported.ok && !imported.report.dry_run && imported.report.node_ids.length
+                && (link.world_kind === 'documents' || link.world_kind === 'repositories')
+                ? link.world_kind === 'documents'
+                    ? { type: 'llm_wiki' as const, description: `Structured document pages and linkable project knowledge from ${link.label}` }
+                    : { type: 'code_graph' as const, description: `Repository symbols, files, calls, and impact paths from ${link.label}` }
+                : null;
+            return this.serialized(async () => {
+                await record_project_sync(this.memory, state.project, state, link, imported);
+                if (!imported.ok) throw imported.error;
+                const report = imported.report;
+                // Commit the sync's ref only on a clean non-dry-run sync when no setProjectSourceRef ran meanwhile.
+                if (!report.dry_run && report.failures.length === 0 && options.current_ref !== undefined && (this.ref_versions.get(link) ?? 0) === version_before) {
+                    link.current_ref = next_ref;
+                }
+                const summary = state.project.linked_sources.find((item) => item.connector_id === connector_id);
+                if (summary) {
+                    summary.current_ref = link.current_ref;
+                    summary.last_synced_at = report.completed_at;
+                }
+                if (asset) {
+                    const { type, description } = asset;
+                    const asset_id = `asset:${type}:${connector_id}`;
+                    const prior = await this.getAsset(project_id, asset_id);
+                    // The asset takes its time in this turn, as every write does, not the import's
+                    // completion time, which earlier writes in the queue may have passed.
+                    await this.registerAsset(project_id, {
+                        asset_id, type, name: link.label, description,
+                        owner_id: 'project', source_type: link.source_type, source_ref: effective.current_ref ?? connector_id,
+                        content_ref: `longmemory://project/${encodeURIComponent(project_id)}/asset/${encodeURIComponent(asset_id)}`,
+                        status: prior?.status ?? 'candidate', visibility: prior?.visibility ?? 'project', confidence: report.failures.length ? 0.6 : 0.9,
+                        labels: [connector_id, link.source_type, link.world_kind],
+                        payload: {
+                            connector_id, world_id: state.project.world_ids[link.world_kind], snapshot_ref: effective.current_ref,
+                            node_count: report.node_ids.length, tool_name: type === 'llm_wiki' ? 'longmemory_project_context' : 'longmemory_code_graph',
+                        },
+                        metadata: { sync_completed_at: report.completed_at, failure_count: report.failures.length },
+                    });
+                }
+                return report;
+            }, () => asset ? [asset_event_text(asset.type, link.label, asset.description)] : []);
+        });
     }
 
     setProjectSourceRef(project_id: string, connector_id: string, current_ref: string): void {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
         if (!link) throw new Error(`connector is not linked to project ${project_id}: ${connector_id}`);
+        this.ref_versions.set(link, (this.ref_versions.get(link) ?? 0) + 1);
         link.current_ref = current_ref;
         const summary = state.project.linked_sources.find((item) => item.connector_id === connector_id);
         if (summary) summary.current_ref = current_ref;
-        state.project.updated_at = Date.now();
+        state.project.updated_at = Math.max(state.project.updated_at, Date.now());
     }
 
     recallProject(project_id: string, query: project_recall_query, mode: project_recall_mode): Promise<project_recall_result> {
@@ -272,9 +313,14 @@ export class project_memory {
         return get_project_tasks(this.memory, state);
     }
 
+    // The skill's event and its asset's event take their text from the input alone, so both start
+    // embedding before the write waits for its turn.
     createSkill(project_id: string, input: project_skill_input): Promise<project_skill> {
         this.state(project_id);
-        return create_project_skill(this, project_id, input);
+        return this.serialized(() => create_project_skill(this, project_id, input), () => [
+            skill_event_text(input.name, input.description, input.instructions),
+            asset_event_text('skill', input.name, input.description),
+        ]);
     }
 
     getSkill(project_id: string, skill_id: string): Promise<project_skill | null> {
@@ -294,12 +340,12 @@ export class project_memory {
 
     bindSkill(project_id: string, skill_id: string, agent_ids: string[], at?: number): Promise<project_skill> {
         this.state(project_id);
-        return bind_project_skill(this, project_id, skill_id, agent_ids, at);
+        return this.serialized(() => bind_project_skill(this, project_id, skill_id, agent_ids, at));
     }
 
     archiveSkill(project_id: string, skill_id: string, at?: number): Promise<project_skill> {
         this.state(project_id);
-        return archive_project_skill(this, project_id, skill_id, at);
+        return this.serialized(() => archive_project_skill(this, project_id, skill_id, at));
     }
 
     async searchCodeSymbols(project_id: string, query: string, limit = 20): Promise<project_code_symbol[]> {
@@ -318,30 +364,34 @@ export class project_memory {
         return code_impact(await this.code_symbols(project_id), symbol, max_depth);
     }
 
-    async importSession(project_id: string, input: project_session_input): Promise<project_session> {
-        const state = this.state(project_id);
-        const session = await import_project_session(this.memory, state.project, state, input);
-        const asset_id = input.asset_id ?? `asset:chat_memory:${session.session_id}`;
-        await this.registerAsset(project_id, {
-            asset_id, type: 'chat_memory', name: input.asset_name ?? `${session.provider} session ${session.session_id}`,
-            description: `${session.message_count} imported conversation turns for ${session.agent_id}`,
-            owner_id: session.agent_id, source_type: session.provider, source_ref: session.source_ref,
-            content_ref: `longmemory://project/${encodeURIComponent(project_id)}/asset/${encodeURIComponent(asset_id)}`,
-            status: input.asset_status ?? 'candidate', visibility: input.asset_visibility ?? 'agent', confidence: 0.7, labels: [session.provider, session.agent_id],
-            bindings: [{ target_type: 'agent', target_id: session.agent_id, injection_mode: 'summary', priority: 0.6, required: false, enabled: true, created_by: session.agent_id }],
-            payload: { session_id: session.session_id, agent_id: session.agent_id, provider: session.provider, message_count: session.message_count, summary: `${session.message_count} imported turns from ${session.provider}` },
-            metadata: { ...input.metadata, started_at: session.started_at, ended_at: session.ended_at }, at: session.ended_at,
+    importSession(project_id: string, input: project_session_input): Promise<project_session> {
+        return this.serialized(async () => {
+            const state = this.state(project_id);
+            const session = await import_project_session(this.memory, state.project, state, input);
+            const asset_id = input.asset_id ?? `asset:chat_memory:${session.session_id}`;
+            await this.registerAsset(project_id, {
+                asset_id, type: 'chat_memory', name: input.asset_name ?? `${session.provider} session ${session.session_id}`,
+                description: `${session.message_count} imported conversation turns for ${session.agent_id}`,
+                owner_id: session.agent_id, source_type: session.provider, source_ref: session.source_ref,
+                content_ref: `longmemory://project/${encodeURIComponent(project_id)}/asset/${encodeURIComponent(asset_id)}`,
+                status: input.asset_status ?? 'candidate', visibility: input.asset_visibility ?? 'agent', confidence: 0.7, labels: [session.provider, session.agent_id],
+                bindings: [{ target_type: 'agent', target_id: session.agent_id, injection_mode: 'summary', priority: 0.6, required: false, enabled: true, created_by: session.agent_id }],
+                payload: { session_id: session.session_id, agent_id: session.agent_id, provider: session.provider, message_count: session.message_count, summary: `${session.message_count} imported turns from ${session.provider}` },
+                metadata: { ...input.metadata, started_at: session.started_at, ended_at: session.ended_at }, at: session.ended_at,
+            });
+            return session;
         });
-        return session;
     }
 
     listSessions(project_id: string): Promise<project_session[]> {
         return list_project_sessions(this.memory, this.state(project_id));
     }
 
+    // The asset's event takes its text from the input alone, so it starts embedding before the write
+    // waits for its turn.
     registerAsset(project_id: string, input: memory_asset_input): Promise<memory_asset> {
         this.state(project_id);
-        return register_memory_asset(this, project_id, input);
+        return this.serialized(() => register_memory_asset(this, project_id, input), () => [asset_event_text(input.type, input.name, input.description)]);
     }
 
     getAsset(project_id: string, asset_id: string): Promise<memory_asset | null> {
@@ -356,7 +406,7 @@ export class project_memory {
 
     governAsset(project_id: string, asset_id: string, patch: Parameters<typeof govern_memory_asset>[3]): Promise<memory_asset> {
         this.state(project_id);
-        return govern_memory_asset(this, project_id, asset_id, patch);
+        return this.serialized(() => govern_memory_asset(this, project_id, asset_id, patch));
     }
 
     resolveAssetLoadout(project_id: string, input: memory_asset_loadout_input): Promise<memory_asset_loadout> {
@@ -383,6 +433,79 @@ export class project_memory {
 
     async close(): Promise<void> {
         if (this.owns_memory) await this.memory.close();
+    }
+
+    private async link_source(project_id: string, source: project_source_input, if_absent: boolean): Promise<ProjectWorld> {
+        const state = this.state(project_id);
+        // True when the connector is linked and the caller accepts that; linkSourceToProject refuses it.
+        const already_linked = () => {
+            if (!state.sources.has(source.connector_id)) return false;
+            if (if_absent) return true;
+            throw new Error(`connector already linked to project ${project_id}: ${source.connector_id}`);
+        };
+        if (already_linked()) return state.project;
+        const connector = source.connector ?? this.connector_registry.load(source.connector_id, source.config ?? {});
+        // Connecting reads no project state, so it runs outside the write section; the link is
+        // checked again inside it in case another write linked the same connector meanwhile.
+        await connector.connect(source.config ?? {});
+        if (!await connector.testConnection()) throw new Error(`connector connection failed: ${source.connector_id}`);
+        return this.serialized(async () => {
+            if (already_linked()) return state.project;
+            const linked_at = Date.now();
+            const link: project_source_link = {
+                connector_id: source.connector_id,
+                source_type: connector.source_type,
+                label: source.label ?? source.connector_id,
+                current_ref: source.current_ref ?? null,
+                linked_at,
+                last_synced_at: null,
+                connector,
+                world_kind: source.world_kind ?? source_world(source.connector_id),
+            };
+            state.sources.set(source.connector_id, link);
+            state.project.linked_sources.push({ connector_id: link.connector_id, source_type: link.source_type, label: link.label, current_ref: link.current_ref, linked_at, last_synced_at: null });
+            state.project.updated_at = Math.max(state.project.updated_at, linked_at);
+            return state.project;
+        });
+    }
+
+    // Runs work once every earlier write to this manager has settled. Each write then reads the
+    // prior event, picks what it supersedes, takes its time and updates the summary in one order,
+    // the order a replay of the store follows for events that take their time here. texts returns
+    // the event texts work ingests that depend only on the call's input: their embeddings start
+    // now, so they run while earlier writes do, and turn_vector hands them to work's ingests. A
+    // write that another write of this manager calls runs inline instead of waiting for itself; a
+    // text the outer write did not start embeds in the outer write's turn.
+    private serialized<T>(work: () => Promise<T>, texts: () => readonly string[] = () => []): Promise<T> {
+        const held = write_sections.getStore();
+        if (held?.has(this)) return work();
+        let early: readonly string[] = [];
+        // Input that breaks the types can make texts throw; none start early, and work rejects it.
+        try { early = texts(); } catch { early = []; }
+        const vectors = new Map(early.map((text) => [text, this.memory.embedImportContent(text)]));
+        // The turn awaits each vector; the catch only keeps a failed one from counting as unhandled
+        // until then, or when the turn refuses the write before it ingests that text.
+        for (const vector of vectors.values()) vector.catch(() => undefined);
+        const [run, tail] = run_after(this.writes, () => write_sections.run(new Map([...(held ?? []), [this, vectors]]), work));
+        this.writes = tail;
+        return run;
+    }
+
+    // The vector of text for an event the current turn ingests: the one its write started before the
+    // turn, or a new embedding for a text that depends on state the turn read. It first awaits every
+    // vector the write started, so a failed embedding fails the write before it stores its first event.
+    private async turn_vector(text: string): Promise<number[] | null> {
+        const started = write_sections.getStore()?.get(this) ?? new Map<string, Promise<number[] | null>>();
+        await Promise.all(started.values());
+        return started.get(text) ?? this.memory.embedImportContent(text);
+    }
+
+    // Runs work once every earlier sync through connector has settled, a failed one included, so
+    // each sync reads the cursor the one before it left and advances it in call order.
+    private in_connector_order<T>(connector: Connector, work: () => Promise<T>): Promise<T> {
+        const [run, tail] = run_after(this.connector_syncs.get(connector) ?? Promise.resolve(), work);
+        this.connector_syncs.set(connector, tail);
+        return run;
     }
 
     private state(project_id: string): project_state {
@@ -460,16 +583,15 @@ export class project_memory {
                     priority: typeof node.metadata.priority === 'string' ? node.metadata.priority as project_event['priority'] : undefined,
                     metadata: node.metadata,
                 };
-                const prior = state.current_by_topic.get(`${event.kind}:${event.topic ?? event.kind}`);
-                const prior_text = prior ? state.nodes.get(prior)?.text ?? null : null;
                 state.record(node, event, event.id as string);
-                if (node.state.status === 'active' && node.temporal.superseded_at === null) this.update_summary(state, event, prior_text);
+                state.project.updated_at = Math.max(state.project.updated_at, node.temporal.recorded_at);
             } else {
                 state.nodes.set(node.id, { node_id: node.id, event_id: String(node.metadata.external_id ?? node.id), kind: 'connector', topic: String(node.metadata.title ?? node.content.summary), text: node.content.raw, status: node.state.status, at: node.temporal.recorded_at });
                 const analysis = node.metadata.analysis as Record<string, unknown> | undefined;
                 if (analysis?.role === 'source' || node.facets.procedural) state.code_nodes.add(node.id);
             }
         }
+        this.rebuild_summary(state);
     }
 
     private async code_symbols(project_id: string): Promise<project_code_symbol[]> {
@@ -478,22 +600,45 @@ export class project_memory {
         return code_symbols_from_nodes(nodes.filter((node): node is NonNullable<typeof node> => !!node && node.state.status === 'active'));
     }
 
-    private update_summary(state: project_state, event: project_event, prior_text: string | null): void {
-        const replace = (values: string[]) => {
-            const next = prior_text ? values.filter((value) => value !== prior_text) : [...values];
-            if (!next.includes(event.text)) next.push(event.text);
-            return next;
+    // Derives the project summary from the current active node of each topic in recorded order, so
+    // live ingests and a cold hydrate replay always produce the same summary arrays and order.
+    private rebuild_summary(state: project_state): void {
+        const active = [...state.current_by_topic.values()]
+            .map((id) => state.nodes.get(id))
+            .filter((record): record is NonNullable<typeof record> => !!record)
+            .sort((left, right) => (left.valid_from ?? left.at) - (right.valid_from ?? right.at) || left.at - right.at);
+        const push_unique = (values: string[], text: string) => {
+            if (!values.includes(text)) values.push(text);
         };
-        if (event.kind === 'goal') state.project.active_goals = replace(state.project.active_goals);
-        if (event.kind === 'constraint' || event.kind === 'requirement') state.project.active_constraints = replace(state.project.active_constraints);
-        if (event.kind === 'architecture') state.project.current_architecture_summary = event.text;
-        if (event.kind === 'decision') state.project.current_decisions = replace(state.project.current_decisions);
-        if (event.kind === 'question') state.project.unresolved_questions = replace(state.project.unresolved_questions);
-        if (event.kind === 'task' && !['completed', 'resolved', 'stale'].includes(event.status ?? 'open')) state.project.open_tasks = replace(state.project.open_tasks);
-        if (event.kind === 'convention' || event.kind === 'preference') state.project.coding_conventions = replace(state.project.coding_conventions);
-        if (event.kind === 'deployment') state.project.deployment_targets = replace(state.project.deployment_targets);
-        if (event.kind === 'risk') state.project.risk_register = replace(state.project.risk_register);
-        state.project.updated_at = event.at ?? Date.now();
+        const active_goals: string[] = [];
+        const active_constraints: string[] = [];
+        let current_architecture_summary: string | null = null;
+        const current_decisions: string[] = [];
+        const unresolved_questions: string[] = [];
+        const open_tasks: string[] = [];
+        const coding_conventions: string[] = [];
+        const deployment_targets: string[] = [];
+        const risk_register: string[] = [];
+        for (const record of active) {
+            if (record.kind === 'goal') push_unique(active_goals, record.text);
+            else if (record.kind === 'constraint' || record.kind === 'requirement') push_unique(active_constraints, record.text);
+            else if (record.kind === 'architecture') current_architecture_summary = record.text;
+            else if (record.kind === 'decision') push_unique(current_decisions, record.text);
+            else if (record.kind === 'question') push_unique(unresolved_questions, record.text);
+            else if (record.kind === 'task' && !['completed', 'resolved', 'stale'].includes(record.status ?? 'open')) push_unique(open_tasks, record.text);
+            else if (record.kind === 'convention' || record.kind === 'preference') push_unique(coding_conventions, record.text);
+            else if (record.kind === 'deployment') push_unique(deployment_targets, record.text);
+            else if (record.kind === 'risk') push_unique(risk_register, record.text);
+        }
+        state.project.active_goals = active_goals;
+        state.project.active_constraints = active_constraints;
+        state.project.current_architecture_summary = current_architecture_summary;
+        state.project.current_decisions = current_decisions;
+        state.project.unresolved_questions = unresolved_questions;
+        state.project.open_tasks = open_tasks;
+        state.project.coding_conventions = coding_conventions;
+        state.project.deployment_targets = deployment_targets;
+        state.project.risk_register = risk_register;
     }
 }
 
@@ -506,6 +651,7 @@ export async function create_project_memory(config: project_memory_config): Prom
 export { create_project_memory as createProjectMemory };
 
 export const linkSourceToProject = (manager: project_memory, project_id: string, source: project_source_input) => manager.linkSourceToProject(project_id, source);
+export const linkSourceIfAbsent = (manager: project_memory, project_id: string, source: project_source_input) => manager.linkSourceIfAbsent(project_id, source);
 export const ingestProjectEvent = (manager: project_memory, project_id: string, event: project_event) => manager.ingestProjectEvent(project_id, event);
 export const syncProjectSource = (manager: project_memory, project_id: string, connector_id: string, options?: project_sync_options) => manager.syncProjectSource(project_id, connector_id, options);
 export const recallProject = (manager: project_memory, project_id: string, query: project_recall_query, mode: project_recall_mode) => manager.recallProject(project_id, query, mode);

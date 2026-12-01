@@ -153,7 +153,7 @@ export class IngestEngine {
             index: this.index,
             sketches: this.sketches,
             working: this.working,
-        }, { snapshot_sketches: false, incremental: true });
+        });
         return transaction.run(() => this.ingest_atomic(event));
     }
 

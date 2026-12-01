@@ -80,7 +80,7 @@ export class smart_embedding_provider implements configured_embedding_provider {
 export function create_embedding_stack(config: embedding_provider_config, dependencies: embedding_provider_dependencies = {}): configured_embedding_provider {
     const logger = dependencies.logger ?? (() => {});
     if (config.tier === 'fast' || config.tier === 'hybrid') return new synthetic_embedding_provider(config.dimension);
-    const names = [...new Set([config.provider, ...config.fallback, 'synthetic' as const])];
+    const names = [...new Set([config.provider, ...config.fallback])];
     const semantic = new fallback_embedding_provider(names.map((name) => create_named_embedding_provider(name, config, dependencies)), logger);
     return config.tier === 'smart' ? new smart_embedding_provider(semantic) : semantic;
 }

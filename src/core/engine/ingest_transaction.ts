@@ -31,11 +31,6 @@ export type IngestTransactionStores = {
     working: WorkingMemory;
 };
 
-export type IngestTransactionOptions = {
-    snapshot_sketches?: boolean;
-    incremental?: boolean;
-};
-
 export class IngestTransactionError extends Error {
     readonly rolled_back = true;
 
@@ -45,41 +40,19 @@ export class IngestTransactionError extends Error {
     }
 }
 
+// Checkpoints every store before `operation` and rolls back what it changed if it throws.
+// Transactions nest: an inner commit keeps its changes revertible by the enclosing transaction.
 export class IngestTransaction {
-    constructor(private readonly stores: IngestTransactionStores, private readonly options: IngestTransactionOptions = {}) { }
+    constructor(private readonly stores: IngestTransactionStores) { }
 
     run<T>(operation: () => T): T {
-        if (this.options.incremental) return this.run_incremental(operation);
-        const snapshots = {
-            graph: this.stores.graph.snapshot(),
-            resolver: this.stores.resolver.snapshot(),
-            worlds: this.stores.worlds.snapshot(),
-            worlddb: this.stores.worlddb.snapshot(),
-            index: this.stores.index.snapshot(),
-            sketches: this.options.snapshot_sketches === false ? null : this.stores.sketches.serialize(),
-            working: this.stores.working.checkpoint(),
-        };
-        try {
-            return operation();
-        } catch (error) {
-            this.stores.graph.restore(snapshots.graph);
-            this.stores.resolver.restore(snapshots.resolver);
-            this.stores.worlds.restore(snapshots.worlds);
-            this.stores.worlddb.restore(snapshots.worlddb);
-            this.stores.index.restore(snapshots.index);
-            if (snapshots.sketches !== null) this.stores.sketches.restore(snapshots.sketches);
-            this.stores.working.rollback(snapshots.working);
-            throw new IngestTransactionError(error);
-        }
-    }
-
-    private run_incremental<T>(operation: () => T): T {
         const checkpoints = {
             graph: this.stores.graph.checkpoint(),
             worlds: this.stores.worlds.checkpoint(),
             index: this.stores.index.checkpoint(),
             resolver: this.stores.resolver.checkpoint(),
             worlddb: this.stores.worlddb.checkpoint(),
+            sketches: this.stores.sketches.checkpoint(),
             working: this.stores.working.checkpoint(),
         };
         try {
@@ -89,6 +62,7 @@ export class IngestTransaction {
             this.stores.index.commit(checkpoints.index);
             this.stores.resolver.commit(checkpoints.resolver);
             this.stores.worlddb.commit(checkpoints.worlddb);
+            this.stores.sketches.commit(checkpoints.sketches);
             return result;
         } catch (error) {
             this.stores.graph.rollback(checkpoints.graph);
@@ -96,6 +70,7 @@ export class IngestTransaction {
             this.stores.index.rollback(checkpoints.index);
             this.stores.resolver.rollback(checkpoints.resolver);
             this.stores.worlddb.rollback(checkpoints.worlddb);
+            this.stores.sketches.rollback(checkpoints.sketches);
             this.stores.working.rollback(checkpoints.working);
             throw new IngestTransactionError(error);
         }

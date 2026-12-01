@@ -284,6 +284,7 @@ export class WorldGraph {
 
     rollback(checkpoint: world_graph_checkpoint): void {
         if (!this.checkpoints.delete(checkpoint)) throw new Error('WorldGraph: unknown checkpoint');
+        const restored_worlds: World[] = [];
         for (const [id, world] of checkpoint.worlds) {
             if (world === undefined) {
                 this.worlds.delete(id);
@@ -293,9 +294,11 @@ export class WorldGraph {
             } else {
                 const restored = clone_world(world);
                 this.worlds.set(id, restored);
-                this.initialize_membership(restored);
+                restored_worlds.push(restored);
             }
         }
+        // A parent's child digest reads its children's hashes, so rebuild only after every world is restored.
+        for (const world of restored_worlds) this.initialize_membership(world);
         for (const [node_id, world_id] of checkpoint.primary_worlds) {
             if (world_id === undefined) this.primary_worlds.delete(node_id);
             else this.primary_worlds.set(node_id, world_id);

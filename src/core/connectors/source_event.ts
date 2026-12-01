@@ -83,6 +83,8 @@ export type planned_node = {
     grounding_source: GroundingSource;
     metadata: Record<string, unknown>;
     conflict_behavior?: 'auto' | 'supersede' | 'contradict' | 'none';
+    // The content's vector from long_memory.embedImportContent; applyImportPlan embeds the content when it is absent.
+    vector?: number[] | null;
 };
 
 export type planned_edge = {
