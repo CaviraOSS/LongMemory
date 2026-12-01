@@ -542,6 +542,13 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/jungdaesuh">
+                    <img src="https://avatars.githubusercontent.com/u/78460559?v=4" width="100;" alt="jungdaesuh"/>
+                    <br />
+                    <sub><b>jungdaesuh</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/dontbanmeplz">
                     <img src="https://avatars.githubusercontent.com/u/59851616?v=4" width="100;" alt="dontbanmeplz"/>
                     <br />
@@ -569,20 +576,13 @@ validator.
                     <sub><b>Stephen Adebayo</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/mameikagou">
                     <img src="https://avatars.githubusercontent.com/u/116348059?v=4" width="100;" alt="mameikagou"/>
                     <br />
                     <sub><b>mrlonely</b></sub>
-                </a>
-            </td>
-		</tr>
-		<tr>
-            <td align="center">
-                <a href="https://github.com/haosenwang1018">
-                    <img src="https://avatars.githubusercontent.com/u/167664334?v=4" width="100;" alt="haosenwang1018"/>
-                    <br />
-                    <sub><b>Sense_wang</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -593,6 +593,13 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/haosenwang1018">
+                    <img src="https://avatars.githubusercontent.com/u/167664334?v=4" width="100;" alt="haosenwang1018"/>
+                    <br />
+                    <sub><b>Sense_wang</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/zfaustk">
                     <img src="https://avatars.githubusercontent.com/u/4340287?v=4" width="100;" alt="zfaustk"/>
                     <br />
@@ -600,17 +607,10 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/suyua9">
-                    <img src="https://avatars.githubusercontent.com/u/273297082?v=4" width="100;" alt="suyua9"/>
+                <a href="https://github.com/fparrav">
+                    <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
                     <br />
-                    <sub><b>suyua9</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/vincenzopalazzo">
-                    <img src="https://avatars.githubusercontent.com/u/17150045?v=4" width="100;" alt="vincenzopalazzo"/>
-                    <br />
-                    <sub><b>Vincenzo Palazzo</b></sub>
+                    <sub><b>Felipe Parra</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -623,10 +623,17 @@ validator.
 		</tr>
 		<tr>
             <td align="center">
-                <a href="https://github.com/fparrav">
-                    <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
+                <a href="https://github.com/vincenzopalazzo">
+                    <img src="https://avatars.githubusercontent.com/u/17150045?v=4" width="100;" alt="vincenzopalazzo"/>
                     <br />
-                    <sub><b>Felipe Parra</b></sub>
+                    <sub><b>Vincenzo Palazzo</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/suyua9">
+                    <img src="https://avatars.githubusercontent.com/u/273297082?v=4" width="100;" alt="suyua9"/>
+                    <br />
+                    <sub><b>suyua9</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -657,6 +664,8 @@ validator.
                     <sub><b>Ayush Singh</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/kishan0725">
                     <img src="https://avatars.githubusercontent.com/u/36665975?v=4" width="100;" alt="kishan0725"/>
@@ -664,8 +673,6 @@ validator.
                     <sub><b>Kishan Lal</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/pc-quiknode">
                     <img src="https://avatars.githubusercontent.com/u/126496711?v=4" width="100;" alt="pc-quiknode"/>
@@ -701,6 +708,8 @@ validator.
                     <sub><b>Naabakk</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/mikemikimike">
                     <img src="https://avatars.githubusercontent.com/u/186855910?v=4" width="100;" alt="mikemikimike"/>
@@ -708,8 +717,6 @@ validator.
                     <sub><b>mikemikimike</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/mgajewskik">
                     <img src="https://avatars.githubusercontent.com/u/47600161?v=4" width="100;" alt="mgajewskik"/>
@@ -745,6 +752,8 @@ validator.
                     <sub><b>Hamza</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/GPT-AGI">
                     <img src="https://avatars.githubusercontent.com/u/181050363?v=4" width="100;" alt="GPT-AGI"/>
@@ -752,8 +761,6 @@ validator.
                     <sub><b>Ting Zhang</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/RockinPaul">
                     <img src="https://avatars.githubusercontent.com/u/3741448?v=4" width="100;" alt="RockinPaul"/>
@@ -773,13 +780,6 @@ validator.
                     <img src="https://avatars.githubusercontent.com/u/2829939?v=4" width="100;" alt="lwsinclair"/>
                     <br />
                     <sub><b>Lawrence Sinclair</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/jungdaesuh">
-                    <img src="https://avatars.githubusercontent.com/u/78460559?v=4" width="100;" alt="jungdaesuh"/>
-                    <br />
-                    <sub><b>jungdaesuh</b></sub>
                 </a>
             </td>
             <td align="center">
