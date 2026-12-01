@@ -56,6 +56,55 @@ the end of this file for historical context.
 
 ### Fixes
 
+- In control mode (`LONGMEMORY_CONTROL_DB`), the project state an MCP write
+  builds for a personal or team space is kept for later MCP requests into
+  that space, so a `longmemory_ingest` without `project_id` no longer replays
+  its whole project on every request. Reads, a viewer's included, use the kept
+  state once a write has built it and build their own per request until then.
+  The kept state includes the connectors `longmemory_sync_connector` links and
+  their cursors, so a repeat sync in control mode reports the items it already
+  imported as unchanged instead of importing them again, as legacy mode does.
+  Each request still authenticates its token and checks its spaces. The new
+  `mcp_project_cache` export and the optional `project_cache` option of
+  `mcp_runtime` and `create_longmemory_mcp` let other hosts share project
+  state between their runtimes.
+- Two writes to one project at the same time, such as two MCP calls, could
+  each read the project's state before the other finished, so the kept
+  summary, decisions and tasks could differ from what a restarted server
+  reports. Writes to one project's state now run one at a time. An event
+  ingest takes its place in call order and computes its embedding while it
+  waits, so simultaneous saves still embed in parallel. Creating a skill,
+  registering an asset and the asset a sync registers do the same, since their
+  text comes from the call's input or the sync's link, so a save made
+  meanwhile does not wait for their embeddings. Binding or archiving a skill,
+  governing an asset and importing a session embed in their turn, since their
+  text comes from the stored skill or asset or depends on the project's
+  sessions. Creating a skill whose asset fails to embed no longer stores the
+  skill without its asset. The new `embedImportContent` and the optional
+  `vector` of a planned node let a caller embed before it builds an import
+  plan. A connector sync fetches and imports its source outside that queue and
+  waits only to record what it wrote, so saves during a sync do not wait for
+  it; syncs through one connector run one at a time, in call order. An
+  implementation of the `long_memory` interface outside this package must add
+  `embedImportContent`, which a project manager calls for every event ingest.
+- A connector sync that failed part way, after the store applied some of its
+  items and the connector's cursor advanced past them, left those items out of
+  the project state a server keeps, so `longmemory_code_graph` and
+  `longmemory_report_conflicts` missed them until a restart and the next sync
+  skipped them as unchanged. The sync now records what the store applied
+  before it reports the error.
+- Two overlapping first `longmemory_sync_connector` calls for one connector
+  could link it twice, listing it twice in `linked_sources`. The tool now
+  uses the new `linkSourceIfAbsent`, so both calls succeed and link it once.
+- A project's state kept every connector sync report with the import plans
+  of every item the sync mapped, so a server that keeps project state, such
+  as legacy-mode MCP, grew with each `longmemory_sync_connector` call, dry
+  runs included. The state now keeps only each connector's latest report,
+  without its plans; the sync still returns them.
+- The project summary (`longmemory://project/{project_id}/summary`) kept a
+  task in `open_tasks` after `longmemory_update_task_state` marked it
+  `completed`, `resolved` or `stale`, until the server restarted. A finished
+  task now leaves `open_tasks` at once, as a restarted server reports it.
 - Notes with newline-separated preferences or facts now keep each claim in
   stored summaries without splitting wrapped lines into separate statements.
 - Embedded project-scoped writes. `longmemory_ingest` with a `project_id`,

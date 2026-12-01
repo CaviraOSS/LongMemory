@@ -30,10 +30,7 @@ export function register_sync_connector_tool(server: mcp_server_sdk, runtime: mc
         const project_id = resolve_project(child.access, input.project_id);
         if (!project_id) throw new Error('project_id is required for connector sync');
         const manager = await child.project(project_id, { create: true });
-        const project = manager.getProject(project_id);
-        if (!project.linked_sources.some((source) => source.connector_id === input.connector_id)) {
-            await manager.linkSourceToProject(project_id, { connector_id: input.connector_id });
-        }
+        await manager.linkSourceIfAbsent(project_id, { connector_id: input.connector_id });
         return {
             ...await manager.syncProjectSource(project_id, input.connector_id, { dry_run: input.dry_run }),
             space: space.id,

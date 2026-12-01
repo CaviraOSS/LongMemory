@@ -48,11 +48,45 @@ export type mcp_runtime_config = {
     space_id?: string;
     space_explicit?: boolean;
     requested_space?: string | null;
+    project_cache?: mcp_project_cache;
 };
 
 export type mcp_project_options = { create?: boolean };
 
 export const current_project_id = (cwd: string) => basename(resolve(cwd)).toLowerCase().replace(/[^a-z0-9._-]+/g, '-') || 'current';
+
+// Project managers the runtimes of one server share, keyed only by memory store object and project
+// id, so runtimes sharing a cache must share tenant, connector registry and store read-only setting.
+// Only writable runtimes add managers, so every project write goes through the shared one; reads,
+// including read-only runtimes', use it when it exists. close() closes the managers once any build
+// in progress settles; runtimes never close them.
+export class mcp_project_cache {
+    private readonly projects = new Map<long_memory, Map<string, Promise<project_memory>>>();
+
+    get(memory: long_memory, project_id: string): Promise<project_memory> | undefined {
+        return this.projects.get(memory)?.get(project_id);
+    }
+
+    // Concurrent callers that miss share one build; a build that fails is dropped so the next call retries.
+    create(memory: long_memory, project_id: string, build: () => Promise<project_memory>): Promise<project_memory> {
+        let projects = this.projects.get(memory);
+        if (!projects) this.projects.set(memory, projects = new Map());
+        const cached = projects.get(project_id);
+        if (cached) return cached;
+        const built = build();
+        projects.set(project_id, built);
+        built.catch(() => { if (projects.get(project_id) === built) projects.delete(project_id); });
+        return built;
+    }
+
+    async close(): Promise<void> {
+        const builds = [...this.projects.values()].flatMap((projects) => [...projects.values()]);
+        this.projects.clear();
+        for (const result of await Promise.allSettled(builds)) {
+            if (result.status === 'fulfilled') await result.value.close();
+        }
+    }
+}
 
 export class mcp_runtime {
     readonly identity: catalog_identity;
@@ -69,6 +103,7 @@ export class mcp_runtime {
     private readonly legacy_memory: long_memory | null;
     private readonly owns_memory: boolean;
     private readonly connector_registry?: ConnectorRegistry;
+    private readonly project_cache: mcp_project_cache | null;
     private projects = new Map<string, project_memory>();
     private owns_projects = true;
 
@@ -76,6 +111,7 @@ export class mcp_runtime {
         this.cwd = resolve(config.cwd ?? process.cwd());
         this.tenant_id = config.tenant_id ?? 'default';
         this.connector_registry = config.connector_registry;
+        this.project_cache = config.project_cache ?? null;
         const project_id = config.project_id === 'current' ? current_project_id(this.cwd) : config.project_id ?? null;
 
         let identity: catalog_identity;
@@ -223,6 +259,7 @@ export class mcp_runtime {
             cwd: this.cwd,
             audit: this.audit,
             connector_registry: this.connector_registry,
+            project_cache: this.project_cache ?? undefined,
         });
         child.projects = this.projects;
         child.owns_projects = false;
@@ -231,6 +268,8 @@ export class mcp_runtime {
 
     async find_project(project_id?: string | null): Promise<project_memory | null> {
         const id = this.resolve_project_id(project_id);
+        const shared = this.project_cache?.get(this.memory, id);
+        if (shared) return shared;
         const cached = this.projects.get(this.project_key(id));
         if (cached) return cached;
         const worlds = await this.memory.listWorlds();
@@ -246,15 +285,14 @@ export class mcp_runtime {
         const create = options.create ?? true;
         const id = this.resolve_project_id(project_id);
         if (create && this.access.read_only) throw new Error(`MCP server is read-only; unknown project cannot be created: ${id}`);
+        if (this.project_cache) {
+            if (create) return this.project_cache.create(this.memory, id, () => this.build_project(id, true));
+            const shared = this.project_cache.get(this.memory, id);
+            if (shared) return shared;
+        }
         const cached = this.projects.get(this.project_key(id));
         if (cached) return cached;
-        const worlds = await this.memory.listWorlds();
-        const root = this.project_root(worlds, id);
-        if (!root && !create) throw new control_error('project_not_found', `project not found: ${id}`);
-        const manager = this.project_manager(id, root);
-        const config = this.project_config(id, root);
-        if (create) await manager.createProject(config);
-        else await manager.openProject(config);
+        const manager = await this.build_project(id, create);
         this.projects.set(this.project_key(id), manager);
         return manager;
     }
@@ -288,6 +326,17 @@ export class mcp_runtime {
             for (const manager of managers) await manager.close();
         }
         if (this.owns_memory) await this.legacy_memory?.close();
+    }
+
+    private async build_project(project_id: string, create: boolean): Promise<project_memory> {
+        const worlds = await this.memory.listWorlds();
+        const root = this.project_root(worlds, project_id);
+        if (!root && !create) throw new control_error('project_not_found', `project not found: ${project_id}`);
+        const manager = this.project_manager(project_id, root);
+        const config = this.project_config(project_id, root);
+        if (create) await manager.createProject(config);
+        else await manager.openProject(config);
+        return manager;
     }
 
     private project_root(worlds: World[], project_id: string): World | undefined {

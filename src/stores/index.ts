@@ -16,7 +16,7 @@
 import type { EdgeExecutionResult } from '../core/edges/edge_context.js';
 import type { EdgeRegistry } from '../core/edges/edge_registry.js';
 import type { IngestResult } from '../core/engine/ingest_engine.js';
-import type { MemorySketches } from '../core/math/sketches.js';
+import type { MemorySketches, MemorySketchOperation } from '../core/math/sketches.js';
 import type { HydroEdge } from '../core/types/hydro_edge.js';
 import type { HydroNode } from '../core/types/hydro_node.js';
 import type { IntegrityReport } from './sqlite/integrity.js';
@@ -45,6 +45,7 @@ export interface MemoryStore {
     query_historical_truth(options: NodeQueryOptions): HydroNode[];
     query_strict_candidates(options: StrictQueryOptions): HydroNode[];
     save_sketch_state(key: string, sketches: MemorySketches, at?: number): void;
+    save_sketch_operations(key: string, operations: readonly MemorySketchOperation[], at: number): void;
     load_sketch_state(key: string): MemorySketches | null;
     check_integrity(): IntegrityReport;
     close(): void;

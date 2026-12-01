@@ -59,6 +59,13 @@ export type MemorySketchSerialized = {
     drift: Record<string, OjaSerialized>;
 };
 
+// State of each entry the first time it changed after checkpoint(); undefined means it did not exist.
+export type memory_sketches_checkpoint = {
+    readonly frequencies: Map<FrequencyDomain, CountMinSketch>;
+    readonly worlds: Map<string, FrequentDirections | undefined>;
+    readonly drift: Map<string, OjaTracker | undefined>;
+};
+
 const defaults: Required<MemorySketchOptions> = {
     width: 1024,
     depth: 4,
@@ -72,6 +79,7 @@ export class MemorySketches {
     private frequencies: Record<FrequencyDomain, CountMinSketch>;
     private worlds = new Map<string, FrequentDirections>();
     private drift = new Map<string, OjaTracker>();
+    private readonly checkpoints = new Set<memory_sketches_checkpoint>();
 
     constructor(options: MemorySketchOptions = {}) {
         this.options = { ...defaults, ...options };
@@ -81,6 +89,7 @@ export class MemorySketches {
     }
 
     add(domain: FrequencyDomain, key: string, count = 1): this {
+        this.track_frequencies(domain);
         this.frequencies[domain].add(key, count);
         return this;
     }
@@ -104,6 +113,7 @@ export class MemorySketches {
     }
 
     update_world(world_id: string, vector: readonly number[], weight = 1): this {
+        this.track_world(world_id);
         const sketch = this.worlds.get(world_id) ?? new FrequentDirections(
             this.options.vector_dimension,
             this.options.world_rows,
@@ -119,6 +129,7 @@ export class MemorySketches {
     }
 
     update_drift(concept_id: string, vector: readonly number[], weight = 1): this {
+        this.track_drift(concept_id);
         const tracker = this.drift.get(concept_id) ?? new OjaTracker(this.options.vector_dimension, {
             learning_rate: this.options.oja_learning_rate,
         });
@@ -156,18 +167,55 @@ export class MemorySketches {
         if (other.options.vector_dimension !== this.options.vector_dimension) {
             throw new Error('cannot merge sketch layers with different vector dimensions');
         }
-        for (const domain of frequency_domains) this.frequencies[domain].merge(other.frequencies[domain]);
+        for (const domain of frequency_domains) {
+            this.track_frequencies(domain);
+            this.frequencies[domain].merge(other.frequencies[domain]);
+        }
         for (const [world_id, source] of other.worlds) {
+            this.track_world(world_id);
             const target = this.worlds.get(world_id) ?? new FrequentDirections(this.options.vector_dimension, this.options.world_rows);
             target.merge(source);
             this.worlds.set(world_id, target);
         }
         for (const [concept_id, source] of other.drift) {
-            const target = this.drift.get(concept_id) ?? OjaTracker.deserialize(source.serialize());
+            this.track_drift(concept_id);
+            const target = this.drift.get(concept_id) ?? source.clone();
             if (this.drift.has(concept_id)) target.merge(source);
             this.drift.set(concept_id, target);
         }
         return this;
+    }
+
+    // Copy-on-write: each change after checkpoint() first saves the entry it touches, so the cost
+    // follows what the transaction changed, not the size of the sketch state. Checkpoints nest.
+    checkpoint(): memory_sketches_checkpoint {
+        const checkpoint = { frequencies: new Map(), worlds: new Map(), drift: new Map() };
+        this.checkpoints.add(checkpoint);
+        return checkpoint;
+    }
+
+    commit(checkpoint: memory_sketches_checkpoint): void {
+        if (!this.checkpoints.delete(checkpoint)) throw new Error('MemorySketches: unknown checkpoint');
+    }
+
+    // Saved entries may be shared by nested checkpoints, so rollback installs copies of them.
+    rollback(checkpoint: memory_sketches_checkpoint): void {
+        if (!this.checkpoints.delete(checkpoint)) throw new Error('MemorySketches: unknown checkpoint');
+        for (const [domain, sketch] of checkpoint.frequencies) this.frequencies[domain] = sketch.clone();
+        restore_entries(this.worlds, checkpoint.worlds);
+        restore_entries(this.drift, checkpoint.drift);
+    }
+
+    private track_frequencies(domain: FrequencyDomain): void {
+        save_before_write(this.checkpoints, (checkpoint) => checkpoint.frequencies, domain, () => this.frequencies[domain].clone());
+    }
+
+    private track_world(world_id: string): void {
+        save_before_write(this.checkpoints, (checkpoint) => checkpoint.worlds, world_id, () => this.worlds.get(world_id)?.clone());
+    }
+
+    private track_drift(concept_id: string): void {
+        save_before_write(this.checkpoints, (checkpoint) => checkpoint.drift, concept_id, () => this.drift.get(concept_id)?.clone());
     }
 
     snapshot(): MemorySketchSerialized {
@@ -192,6 +240,9 @@ export class MemorySketches {
         if (restored.options.vector_dimension !== this.options.vector_dimension) {
             throw new Error('cannot restore sketch layer with different vector dimensions');
         }
+        for (const domain of frequency_domains) this.track_frequencies(domain);
+        for (const id of new Set([...this.worlds.keys(), ...restored.worlds.keys()])) this.track_world(id);
+        for (const id of new Set([...this.drift.keys(), ...restored.drift.keys()])) this.track_drift(id);
         this.frequencies = restored.frequencies;
         this.worlds = restored.worlds;
         this.drift = restored.drift;
@@ -207,6 +258,30 @@ export class MemorySketches {
         sketches.worlds = new Map(Object.entries(data.worlds).map(([id, item]) => [id, FrequentDirections.deserialize(item)]));
         sketches.drift = new Map(Object.entries(data.drift).map(([id, item]) => [id, OjaTracker.deserialize(item)]));
         return sketches;
+    }
+}
+
+// Records `copy()` in every open checkpoint that has not saved `key` yet, copying at most once.
+function save_before_write<K, V>(
+    checkpoints: ReadonlySet<memory_sketches_checkpoint>,
+    saved_in: (checkpoint: memory_sketches_checkpoint) => Map<K, V>,
+    key: K,
+    copy: () => V,
+): void {
+    if (checkpoints.size === 0) return;
+    let saved: { value: V } | undefined;
+    for (const checkpoint of checkpoints) {
+        const entries = saved_in(checkpoint);
+        if (entries.has(key)) continue;
+        saved ??= { value: copy() };
+        entries.set(key, saved.value);
+    }
+}
+
+function restore_entries<V extends { clone(): V }>(live: Map<string, V>, saved: ReadonlyMap<string, V | undefined>): void {
+    for (const [id, value] of saved) {
+        if (value === undefined) live.delete(id);
+        else live.set(id, value.clone());
     }
 }
 

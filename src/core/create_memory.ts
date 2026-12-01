@@ -13,11 +13,11 @@
  */
 
 
-import { IngestEngine, IngestTransaction, type IngestResult, type MemoryEvent } from './engine/index.js';
+import { IngestEngine, IngestTransaction, sketch_operations_for, type IngestResult, type MemoryEvent } from './engine/index.js';
 import { EdgeContext } from './edges/edge_context.js';
 import { insert_edge } from './edges/edge_runtime.js';
 import { hydrograph_invariants } from './invariants.js';
-import { MemorySketches } from './math/sketches.js';
+import { MemorySketches, type MemorySketchOperation } from './math/sketches.js';
 import { create_hydro_edge, DurableGraph } from './memory/durable_graph.js';
 import { decay_node, project_node_decay, reinforce_node, type decay_policy, type decay_tier } from './memory/decay_engine.js';
 import { InMemoryRecallIndex } from './recall/candidate_selection.js';
@@ -172,6 +172,10 @@ export interface long_memory {
     getStats(): Promise<memory_stats>;
     recallMultilingual(query: crosslingual_recall_query): Promise<crosslingual_recall_result>;
     applyImportPlan(plan: HydrographImportPlan): Promise<hydrograph_import_result>;
+    // The vector applyImportPlan stores for a planned node with this content: the same provider,
+    // fallback and cache, and the same errors on a closed or read-only store. Passing it as the
+    // node's `vector` lets a caller embed before it builds the plan.
+    embedImportContent(content: string): Promise<number[] | null>;
     runDecay(params?: decay_cycle_params): Promise<decay_cycle_result>;
     reinforce(id: string, params?: reinforcement_params): Promise<HydroNode>;
     close(): Promise<void>;
@@ -273,7 +277,9 @@ export function create_memory(config: memory_config = {}): long_memory {
     const sketches = recovered_sketches?.options.vector_dimension === cfg.embedding_dimension
         ? recovered_sketches
         : new MemorySketches({ vector_dimension: cfg.embedding_dimension });
-    if (store && !recovered_sketches && config.readonly !== true) store.save_sketch_state('global', sketches);
+    // The operation log replays onto the stored snapshot, so a snapshot the engine did not adopt (missing,
+    // or in another embedding dimension) is replaced before any operation in this dimension is appended.
+    if (store && sketches !== recovered_sketches && config.readonly !== true) store.save_sketch_state('global', sketches);
     const worlds = new WorldGraph({ dim: sketches.options.vector_dimension });
     for (const node of recovered_nodes) {
         graph.apply_node_version(node);
@@ -309,6 +315,12 @@ export function create_memory(config: memory_config = {}): long_memory {
     const ensure_open = () => {
         if (closed) throw new Error('longmemory instance is closed');
     };
+    const assert_importable = () => {
+        ensure_open();
+        if (config.readonly === true) throw new Error('connector import is unavailable in readonly mode');
+    };
+    const embed_import_content = (content: string) =>
+        embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, content, detect_language(content).language ?? cfg.default_language, 'document');
     const deps = () => ({
         index: engine.index,
         world_graph: engine.worlds,
@@ -547,8 +559,7 @@ export function create_memory(config: memory_config = {}): long_memory {
             });
         },
         async applyImportPlan(plan) {
-            ensure_open();
-            if (config.readonly === true) throw new Error('connector import is unavailable in readonly mode');
+            assert_importable();
             if (!plan.connector_id || !plan.source_type || !plan.sync_item_id) throw new Error('connector plan identity is required');
             for (const node of plan.nodes_to_create) {
                 if (!node.source_type || !node.external_id || !node.recorded_at || !node.provenance) {
@@ -557,10 +568,7 @@ export function create_memory(config: memory_config = {}): long_memory {
             }
             // The import transaction is synchronous, so embed before entering it, as ingest() does.
             const vectors = new Map<(typeof plan.nodes_to_create)[number], number[] | null>();
-            for (const node of plan.nodes_to_create) {
-                const language = detect_language(node.content).language ?? cfg.default_language;
-                vectors.set(node, await embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, node.content, language, 'document'));
-            }
+            for (const node of plan.nodes_to_create) vectors.set(node, node.vector !== undefined ? node.vector : await embed_import_content(node.content));
             return import_transaction().run(() => {
                 const before_nodes = new Set(engine.graph.node_list().map((node) => node.id));
                 const before_edges = new Set(engine.graph.edge_list().map((edge) => edge.id));
@@ -573,6 +581,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                 const touched_fact_refs = new Set<string>();
                 const created_node_ids = new Set<string>();
                 const created_edge_ids = new Set<string>();
+                const sketch_operations: MemorySketchOperation[] = [];
                 const touch_world_path = (world_id: string) => {
                     for (const world of engine.worlds.get_world_path(world_id)) touched_world_ids.add(world.id);
                 };
@@ -584,6 +593,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                     for (const id of result.diff.world_ids) touch_world_path(id);
                     for (const entity of result.diff.resolved_entities) touched_entity_ids.add(entity.id);
                     for (const ref of result.diff.worlddb_refs) touched_fact_refs.add(ref);
+                    sketch_operations.push(...sketch_operations_for(result));
                 };
                 const root = engine.worlds.world_list().find((world) => world.parent_world_id === null);
                 if (!root) throw new Error('connector import requires a root world');
@@ -754,7 +764,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                         const fact = engine.worlddb.get(ref);
                         if (fact) store.save_grounded_fact(fact);
                     }
-                    store.save_sketch_state('global', engine.sketches, plan.recorded_at);
+                    store.save_sketch_operations('global', sketch_operations, plan.recorded_at);
                 });
                 return {
                     plan_id: plan.sync_item_id,
@@ -764,6 +774,10 @@ export function create_memory(config: memory_config = {}): long_memory {
                     entity_ids: engine.resolver.entity_list().filter((entity) => !before_entities.has(entity.id)).map((entity) => entity.id),
                 };
             });
+        },
+        async embedImportContent(content) {
+            assert_importable();
+            return embed_import_content(content);
         },
         async runDecay(params = {}) {
             ensure_open();

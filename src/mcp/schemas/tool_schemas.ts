@@ -65,7 +65,7 @@ export const recall_schema = {
     user_id: optional_text,
     mode: z.enum(['strict', 'historical', 'associative', 'world_grounded']),
     token_budget,
-    include_vectors: z.boolean().optional().describe('Include raw embedding vectors in the response (default false)'),
+    include_vectors: z.boolean().optional().describe('Return the full records of the context memories, raw embedding vectors included, instead of their ids and scores (default false)'),
 };
 
 export const ingest_schema = {

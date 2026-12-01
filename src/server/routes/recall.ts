@@ -19,6 +19,7 @@ import { control_error } from '../../control/errors.js';
 import { merge_scoped_recall, per_space_budget } from '../../mcp/tools/read_scope.js';
 import type { permission_context_input } from '../middleware/errors.js';
 import type { route_handler } from '../app.js';
+import { default_permission } from './default_permission.js';
 import { api_error, expect_record, optional_array, optional_number, optional_permission_context, optional_string, required_string } from '../middleware/errors.js';
 
 const modes: recall_mode[] = ['strict', 'historical', 'associative', 'world_grounded'];
@@ -65,6 +66,10 @@ export const recall_route: route_handler = async ({ body, config, runtime, ident
     void _space;
     void _permission;
     const scopes = runtime.read_scopes(requested);
+    const permission_for = (space: space_descriptor): permission_context_input | undefined => {
+        if (!permission_context) return default_permission(runtime);
+        return config.control_db_path ? narrow_permission(permission_context, identity, space) : permission_context;
+    };
 
     if (scopes === 'all') {
         const scoped_budget = per_space_budget(budget, runtime.spaces.length);
@@ -75,7 +80,7 @@ export const recall_route: route_handler = async ({ body, config, runtime, ident
                 const result = await child.memory.recall({
                     ...query,
                     token_budget: scoped_budget,
-                    permission_context: config.control_db_path ? narrow_permission(permission_context, identity, space) : permission_context,
+                    permission_context: permission_for(space),
                 } as unknown as public_recall_query);
                 results.push({ space: space.id, space_label: space.label, project_missing: false, budget: scoped_budget, ...(result as Record<string, unknown>) });
             } catch (error) {
@@ -95,7 +100,7 @@ export const recall_route: route_handler = async ({ body, config, runtime, ident
     const child = runtime.for_space(space.id);
     const result = await child.memory.recall({
         ...query,
-        permission_context: config.control_db_path ? narrow_permission(permission_context, identity, space) : permission_context,
+        permission_context: permission_for(space),
     } as unknown as public_recall_query);
     return { data: { ...(result as Record<string, unknown>), space: space.id, space_label: space.label } };
 };
