@@ -29,6 +29,7 @@ permission, contradiction, confidence, and grounding gates.
 | Ollama            | `LONGMEMORY_OLLAMA_URL`          | `nomic-embed-text`                 |
 | Local HTTP        | `LONGMEMORY_LOCAL_EMBEDDING_URL` | `local-model`                      |
 | Siray             | `SIRAY_API_TOKEN`                | `text-embedding-3-small`           |
+| AssetFeed         | `ASSETFEED_API_KEY`              | `assetfeed/assetfeed-embed-v1`     |
 | Synthetic         | no credentials                   | deterministic multilingual hashing |
 
 All provider vectors are validated and L2 normalized. Existing providers resize
@@ -58,6 +59,28 @@ Set it to `none` to make the call fail instead.
 
 The archived `OM_*` names remain accepted. New deployments should prefer the
 `LONGMEMORY_*` names documented in `.env.example`.
+
+## AssetFeed
+
+[AssetFeed embeddings](https://assetfeed.com/models/embeddings) use an
+OpenAI-format endpoint at `https://api.assetfeed.com/api/v1/models/embeddings`.
+Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys).
+Requests paid for with free-plan credits may be stored for up to 24 months and used to train AssetFeed models ([inference data policy](https://assetfeed.com/inference-data-policy)).
+
+```env
+LONGMEMORY_EMBEDDING_PROVIDER=assetfeed
+LONGMEMORY_EMBEDDING_DIMENSION=1024
+ASSETFEED_API_KEY=...
+LONGMEMORY_ASSETFEED_EMBEDDING_MODEL=assetfeed/assetfeed-embed-v1
+LONGMEMORY_ASSETFEED_BASE_URL=https://api.assetfeed.com/api/v1/models
+```
+
+The API returns 256, 512, or 1024 dimensions. The provider requests the
+smallest of those that fits `LONGMEMORY_EMBEDDING_DIMENSION` (1024 above that)
+and resizes the vector to the configured dimension. Documents are sent with
+`input_type=document` and queries with `input_type=query`. Batches are capped at
+64 inputs per request, and response indexes restore input order. The API
+truncates queries at 512 tokens and documents at 1024 tokens.
 
 ## NVIDIA Nemotron
 
