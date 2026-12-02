@@ -15,7 +15,7 @@
 
 import type { language_code } from '../i18n/language_detection.js';
 
-export type embedding_provider_name = 'openai' | 'gemini' | 'nvidia' | 'aws' | 'ollama' | 'local' | 'siray' | 'synthetic';
+export type embedding_provider_name = 'openai' | 'gemini' | 'nvidia' | 'aws' | 'ollama' | 'local' | 'siray' | 'assetfeed' | 'synthetic';
 export type embedding_tier = 'fast' | 'smart' | 'deep' | 'hybrid';
 export type embedding_context = { language?: language_code | string; purpose?: 'document' | 'query' };
 
@@ -51,6 +51,9 @@ export type embedding_provider_config = {
     siray_api_key?: string;
     siray_base_url: string;
     siray_model: string;
+    assetfeed_api_key?: string;
+    assetfeed_base_url: string;
+    assetfeed_model: string;
     local_url?: string;
     local_model: string;
 };
