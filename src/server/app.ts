@@ -72,7 +72,12 @@ export type long_memory_app = {
 const exact = (path: string) => (input: string) => input === path ? {} : null;
 const identified = (base: string) => (input: string) => {
     const match = input.match(new RegExp(`^${base}/([^/]+)$`));
-    return match ? { id: decodeURIComponent(match[1]) } : null;
+    if (!match) return null;
+    try {
+        return { id: decodeURIComponent(match[1]) };
+    } catch {
+        throw new api_error(400, 'invalid_id', 'Route id contains invalid percent-encoding');
+    }
 };
 
 const routes: route[] = [
