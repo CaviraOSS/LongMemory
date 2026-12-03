@@ -151,6 +151,12 @@ export class onedrive_transport extends oauth_transport {
         let url: string | null = query.cursor ?? this.start_url(query.search);
         const limit = query.limit ?? 1_000;
         while (url && items.length < limit) {
+            // query.cursor and @odata.nextLink are fetched with the Bearer token attached, so only
+            // Microsoft Graph URLs may be followed — anything else would leak the credential.
+            const parsed = new URL(url);
+            if (parsed.protocol !== 'https:' || parsed.hostname !== 'graph.microsoft.com') {
+                throw new connector_transport_error('invalid_cursor', `refusing to fetch non-Graph cursor URL: ${parsed.hostname}`, this.id);
+            }
             const payload = await this.json(url, {}, context);
             items.push(...(payload.value ?? []).filter((value: json) => value.file).map((value: json) => this.item(value)));
             url = payload['@odata.nextLink'] ?? null;
