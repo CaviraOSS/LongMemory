@@ -222,11 +222,11 @@ export class mcp_runtime {
         if (scope !== undefined) {
             if (!this.catalog) {
                 if (scope !== 'personal') throw new control_error('space_forbidden', `no access to space: ${scope}`);
-                return this.space;
+            } else {
+                const resolved = this.catalog.resolve_requested(this.identity, scope, 'write');
+                if (resolved === 'all') throw new control_error('space_forbidden', 'space all is not writable');
+                return resolved[0];
             }
-            const resolved = this.catalog.resolve_requested(this.identity, scope, 'write');
-            if (resolved === 'all') throw new control_error('space_forbidden', 'space all is not writable');
-            return resolved[0];
         }
         // The implicit write space is usually the token's default. `write_default` deliberately
         // resolves viewer spaces so resources can read through them, so the write path has to

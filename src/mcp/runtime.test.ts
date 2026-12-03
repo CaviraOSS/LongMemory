@@ -95,6 +95,8 @@ test('find_project does not create worlds and project(create:false) throws', asy
     assert.equal(hydrated?.getProject('release').project_id, 'release');
     assert.equal(await readonly.find_project('missing'), null);
     await assert.rejects(readonly.project('release'), /read-only/);
+    assert.throws(() => readonly.write_scope('personal'), /not writable/);
+    assert.throws(() => readonly.write_scope(), /not writable/);
     assert.equal((await runtime.memory.listWorlds()).length, worlds.length);
     await memory.close();
 });
