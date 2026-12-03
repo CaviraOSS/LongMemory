@@ -148,12 +148,33 @@ export async function extract_content(input: extraction_input): Promise<extracti
     return result(text, type === 'markdown' ? 'markdown' : 'text', 'utf8');
 }
 
+const max_url_bytes = 64 * 1024 * 1024;
+const url_timeout_ms = 30_000;
+
 export async function extract_url(url: string, options: Omit<extraction_input, 'data' | 'source_url'> = {}): Promise<extraction_result> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(url);
+    const response = await fetcher(url, { signal: AbortSignal.timeout(url_timeout_ms) });
     if (!response.ok) throw new Error(`content fetch failed: ${response.status} ${response.statusText}`);
     const content_type = detect_content_type(new URL(url).pathname, response.headers.get('content-type') ?? '');
-    const data = new Uint8Array(await response.arrayBuffer());
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > max_url_bytes) throw new Error(`content fetch failed: response exceeds ${max_url_bytes} bytes`);
+    if (!response.body) throw new Error('content fetch failed: empty response');
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let seen = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        seen += value.byteLength;
+        if (seen > max_url_bytes) {
+            await reader.cancel();
+            throw new Error(`content fetch failed: response exceeds ${max_url_bytes} bytes`);
+        }
+        chunks.push(value);
+    }
+    const data = new Uint8Array(seen);
+    let offset = 0;
+    for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
     const extracted = await extract_content({ ...options, data, content_type, filename: new URL(url).pathname.split('/').pop(), source_url: url });
     extracted.metadata.source_url = url;
     extracted.metadata.fetched_at = Date.now();
