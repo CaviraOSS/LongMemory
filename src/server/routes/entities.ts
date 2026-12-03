@@ -16,8 +16,13 @@
 import type { route_handler } from '../app.js';
 import { api_error } from '../middleware/errors.js';
 
-export const entities_route: route_handler = async ({ runtime, params }) => {
-    const data = await runtime.memory.getEntity(params.id);
-    if (!data) throw new api_error(404, 'entity_not_found', 'Entity not found');
-    return { data };
+export const entities_route: route_handler = async ({ runtime, params, query, header_space }) => {
+    const requested = query.get('space') ?? header_space ?? undefined;
+    const scopes = runtime.read_scopes(requested);
+    const spaces = scopes === 'all' ? runtime.spaces : scopes;
+    for (const space of spaces) {
+        const data = await runtime.for_space(space.id).memory.getEntity(params.id);
+        if (data) return { data: { ...data, space: space.id, space_label: space.label } };
+    }
+    throw new api_error(404, 'entity_not_found', 'Entity not found');
 };
