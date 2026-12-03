@@ -20,7 +20,7 @@ const providers = new Set<embedding_provider_name>(['openai', 'gemini', 'nvidia'
 const tiers = new Set<embedding_tier>(['fast', 'smart', 'deep', 'hybrid']);
 const value = (env: NodeJS.ProcessEnv, ...keys: string[]) => keys.map((key) => env[key]?.trim()).find(Boolean);
 const explicit_value = (env: NodeJS.ProcessEnv, ...keys: string[]) => {
-    const key = keys.find((candidate) => Object.prototype.hasOwnProperty.call(env, candidate));
+    const key = keys.find((candidate) => env[candidate] !== undefined);
     return key === undefined ? undefined : env[key]?.trim();
 };
 const number_value = (env: NodeJS.ProcessEnv, keys: string[], fallback: number, min = 0) => {
