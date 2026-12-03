@@ -165,7 +165,7 @@ export function create_long_memory_app(options: server_options = {}): long_memor
         ...(requested !== null && requested !== 'all' ? { space_id: requested } : {}),
         space_explicit: requested !== null,
         requested_space: requested,
-        audit_path: `${config.memory.db_path}.mcp-audit.jsonl`,
+        audit_path: config.memory.db_path === ':memory:' ? null : `${config.memory.db_path}.mcp-audit.jsonl`,
         project_cache: project_cache ?? undefined,
     });
     const handler: RequestListener = async (request, response) => {

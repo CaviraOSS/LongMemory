@@ -35,6 +35,7 @@ const retained_entries = 1_000;
 
 export class mcp_audit_log {
     private readonly values: mcp_audit_entry[] = [];
+    private sequence = 0;
 
     constructor(private readonly path: string | null = null) {
         if (path) mkdirSync(dirname(path), { recursive: true });
@@ -43,7 +44,7 @@ export class mcp_audit_log {
     record(entry: Omit<mcp_audit_entry, 'id' | 'duration_ms'>): mcp_audit_entry {
         const value: mcp_audit_entry = {
             ...entry,
-            id: `mcp-audit:${entry.started_at}:${this.values.length + 1}`,
+            id: `mcp-audit:${entry.started_at}:${++this.sequence}`,
             duration_ms: Math.max(0, entry.completed_at - entry.started_at),
         };
         this.values.push(value);

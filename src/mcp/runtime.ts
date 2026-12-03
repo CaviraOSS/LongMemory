@@ -190,7 +190,7 @@ export class mcp_runtime {
         this.legacy_memory = legacy_memory;
         this.owns_memory = owns_memory;
         this.access = access;
-        this.audit = config.audit ?? new mcp_audit_log(config.audit_path ?? (config.db_path ? `${config.db_path}.mcp-audit.jsonl` : null));
+        this.audit = config.audit ?? new mcp_audit_log(config.audit_path ?? (config.db_path && config.db_path !== ':memory:' ? `${config.db_path}.mcp-audit.jsonl` : null));
     }
 
     get memory(): long_memory {
