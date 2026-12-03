@@ -129,6 +129,13 @@ export class CountMinSketch {
         return this;
     }
 
+    clone(): CountMinSketch {
+        const copy = new CountMinSketch({ width: this.width, depth: this.depth, seeds: [...this.seeds] });
+        for (let row = 0; row < this.depth; row++) copy.tables[row].set(this.tables[row]);
+        copy._total = this._total;
+        return copy;
+    }
+
     snapshot(): CountMinSerialized {
         return {
             kind: 'count-min',

@@ -17,11 +17,14 @@
 > **Durable, temporal, governed memory for AI agents. Not just RAG. Not just a vector database. Local-first and self-hosted.**
 
 [![npm](https://img.shields.io/npm/v/longmemory.svg)](https://www.npmjs.com/package/longmemory)
+[![PyPI](https://img.shields.io/pypi/v/longmemory-sdk.svg)](https://pypi.org/project/longmemory-sdk/)
 [![VS Code](https://img.shields.io/badge/VS%20Code-LongMemory-007ACC?logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=CaviraOSS.longmemory-vscode)
 [![Container](https://img.shields.io/badge/GHCR-longmemory-2496ED?logo=docker)](https://github.com/CaviraOSS/LongMemory/pkgs/container/longmemory)
 [![License](https://img.shields.io/github/license/CaviraOSS/LongMemory)](LICENSE)
 
-![LongMemory dashboard](.github/longmemory.png)
+[![Watch Video](https://img.youtube.com/vi/tREFsh3J0b0/maxresdefault.jpg)](https://www.youtube.com/watch?v=tREFsh3J0b0)
+
+<a href="https://trendshift.io/repositories/15645?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-15645" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/15645/daily?language=TypeScript" alt="CaviraOSS%2FLongMemory | Trendshift" width="250" height="55"/></a>
 
 LongMemory is a cognitive memory engine for LLM applications and autonomous agents.
 
@@ -65,6 +68,11 @@ await memory.close();
 
 No service or external database is required for in-memory use.
 
+For optional evidence-grounded answers with your own model, use the exported
+`answer_from_evidence` adapter. It accepts authorized evidence, validates cited
+excerpts, and makes at most one model call; ordinary recall is unchanged.
+See [docs/answering.md](docs/answering.md) for policies, limits, and integration.
+
 ### Persist with SQLite
 
 ```ts
@@ -85,6 +93,27 @@ npm install --global longmemory
 longmemory init
 longmemory recall "current project priorities" --mode associative
 ```
+
+### Call a self-hosted server from Python
+
+```bash
+pip install longmemory-sdk
+```
+
+```python
+from longmemory import LongMemory
+
+memory = LongMemory(
+    "http://127.0.0.1:7331",
+    api_key="change-me",
+    user_id="alice",
+)
+
+memory.ingest("I prefer TypeScript")
+result = memory.recall("What language do I prefer?", mode="strict")
+```
+
+The Python package is a zero-dependency HTTP client. The Hydrograph engine remains in the self-hosted TypeScript service. See [docs/python-sdk.md](docs/python-sdk.md).
 
 ---
 
@@ -199,34 +228,93 @@ Strict recall applies temporal, contradiction, contract, confidence, and groundi
 
 ---
 
-## 6. MCP and Agent Integrations
+## 6. MCP and Agent Integrations — Make Every Tool Remember
 
-Start local stdio MCP:
+LongMemory connects to your entire AI stack through **Model Context Protocol (MCP)**, the open standard for agent-tool communication. Every integration runs the same governed memory engine — your decisions, code facts, and project history are consistent whether you're in VS Code, Claude, Codex, or an automated pipeline.
+
+### Quick Start: Local stdio (no server needed)
 
 ```bash
 longmemory mcp --db .longmemory/project.db --project current
 ```
 
-Expose authenticated Streamable HTTP MCP:
+This runs entirely in-process. Point any MCP-compatible host at this command and memory works immediately.
+
+### Quick Start: Team Server (shared memory)
 
 ```bash
-LONGMEMORY_API_KEY=change-me longmemory serve --mcp-http
+# 1. Start the server
+longmemory serve --mcp-http
+
+# 2. Configure your client once
+longmemory auth:login --server http://127.0.0.1:7331 --token-file ~/my.token --space team:core
+
+# 3. Every host reads the same memory
 ```
 
-LongMemory exposes 13 high-level governed tools plus readable resources and agent workflow prompts. Tool arguments cannot override server-bound runtime identity.
+---
 
-Installable integrations include:
+### Integration Catalog
 
-- Claude Code plugin
-- Codex and ChatGPT desktop plugin
-- Gemini CLI extension
-- Agent Plugins 1.0 bundle for OpenClaw and compatible hosts
-- n8n community node usable as an AI Agent tool
-- Cline, Continue, and LibreChat configuration packs
-- Dify and Flowise native MCP setup
-- CrewAI, AutoGen, LangGraph/LangChain, OpenAI Agents SDK, and PydanticAI examples
+| Category | Integration | Install | What Changes In Your Day |
+|----------|-------------|---------|--------------------------|
+| **AI Assistants** | [Claude Code](integrations/claude-code-longmemory) | `claude --plugin-dir ./integrations/claude-code-longmemory` | Claude recalls project decisions, architecture, and past incidents automatically. No more re-explaining context. |
+| | [Codex / ChatGPT Desktop](integrations/codex-longmemory) | `codex plugin marketplace add .` then install from Plugins Directory | ChatGPT remembers your codebase conventions, rollback procedures, and team preferences across sessions. |
+| | [Gemini CLI](integrations/gemini-cli-longmemory) | `gemini extensions link ./integrations/gemini-cli-longmemory` | Gemini recalls relevant memories before every task — design docs, past bugs, migration guides. |
+| | [OpenCode](integrations/opencode-longmemory) | Add plugin path to `opencode.jsonc` | OpenCode injects a bounded project brief at the start of every new user task, cached for follow-ups. |
+| **IDEs & Editors** | [VS Code Extension](apps/vscode-extension) | `pnpm extension:package` → install `.vsix` | Activity bar browser, status bar, in-editor recall, AI change session recording (Copilot/Cursor edits → durable memories), session import from 7+ sources. |
+| | [Copilot](integrations/copilot-longmemory) | Copy `.vscode/mcp.json` to workspace or `code --add-mcp` | Copilot Chat gets project-aware context: architecture, decisions, failures, code facts — all token-bounded. |
+| | [Cursor](integrations/mcp-configs/cursor.json) | Merge into `~/.cursor/mcp.json` | Cursor's agent mode searches governed memory, not just embeddings. Finds the *right* memory with temporal and contradiction gates. |
+| | [Windsurf / Devin](integrations/windsurf-longmemory) | Merge `mcp_config.json` + copy `.windsurf/rules/` | Always-on project rule teaches Windsurf to call `longmemory_who_am_i` and `longmemory_project_context` before substantial work. |
+| | [Agent Plugins Bundle](integrations/longmemory-agent-plugin) | Install via OpenClaw, Cursor, or compatible hosts | Single portable bundle (Agent Plugins 1.0) works across Cursor, Copilot, Devin, Windsurf. Secret-free stdio MCP + shared skill. |
+| **Automation** | [n8n](integrations/n8n-nodes-longmemory) | `pnpm --dir integrations/n8n-nodes-longmemory build` | Build workflows that *remember*: ingest decisions from PRs, recall context for incident response, schedule decay maintenance. |
+| | [Cline](integrations/mcp-configs/cline.json) | Merge into Cline's MCP settings | Cline uses LongMemory tools as native capabilities — recall, ingest, project context. |
+| | [Continue](integrations/mcp-configs/continue.yaml) | Copy to `.continue/mcpServers/` | Continue agent mode searches governed memory with strict/associative/historical modes. |
+| | [LibreChat](integrations/mcp-configs/librechat.yaml) | Merge into `librechat.yaml` | Multi-user chat with shared team memory; bearer auth from host environment. |
+| **Low-Code Platforms** | [Dify](integrations/README.md#dify) | Add HTTP MCP under **Integrations → Tools → MCP** | Dify Assistants/Chatflows call LongMemory tools natively — no custom memory engine needed. |
+| | [Flowise](integrations/README.md#flowise) | Use **Custom MCP** tool | Agentflows and Assistants get temporal, governed memory with zero embedding pipeline setup. |
+| **Frameworks** | CrewAI, AutoGen, LangGraph, OpenAI Agents SDK, PydanticAI | See `integrations/frameworks/` | Native MCP clients (`MCPServerStdio`, `McpWorkbench`, `MultiServerMCPClient`) — same memory engine, framework-native ergonomics. |
+| **Custom / Remote** | Grok (xAI) | [grok-connectors.md](integrations/grok-connectors.md) | Bring-your-own-MCP connector calls LongMemory's HTTP endpoint over public internet. |
 
-See [integrations/README.md](integrations/README.md) and [docs/mcp.md](docs/mcp.md).
+---
+
+### What "Improves Daily Life" Means Concretely
+
+| Before LongMemory | After LongMemory |
+|-------------------|------------------|
+| **Re-explain context** to every new AI session | AI *already knows* project decisions, architecture, rollback procedures, incident history |
+| **Search Slack/Notion** for "how did we handle X?" | `longmemory recall "X"` — returns governed evidence with provenance, not chat logs |
+| **Forget past bugs** until they recur | `longmemory project context "current task"` — injects relevant failures, mitigations, code facts |
+| **AI suggests wrong pattern** (old convention) | Governed memory enforces *current* decisions; superseded facts are marked, not deleted |
+| **Team knowledge siloed** in individuals | Shared `team:<id>` space — all assistants, all teammates see the same durable memory |
+| **No audit trail** for why a decision was made | `longmemory explain <memory-id>` — full provenance: who, when, source, supersession chain |
+| **Memory grows unbounded** | Bounded decay, explicit reinforcement, token budgets — memory stays relevant and cheap |
+
+---
+
+### Pick Your Starting Point
+
+| You Are... | Start Here |
+|------------|------------|
+| **Solo developer, VS Code + Copilot** | [VS Code Extension](apps/vscode-extension) → `longmemory init` → `longmemory auth:login` for team memory |
+| **Team using Claude Code / Codex** | [Claude](integrations/claude-code-longmemory) or [Codex](integrations/codex-longmemory) plugins + shared server |
+| **Cursor / Windsurf user** | [Cursor config](integrations/mcp-configs/cursor.json) or [Windsurf pack](integrations/windsurf-longmemory) |
+| **Automation engineer (n8n, Dify, Flowise)** | [n8n node](integrations/n8n-nodes-longmemory) or [Dify/Flowise setup](integrations/README.md#dify) |
+| **Python framework user (LangGraph, CrewAI, AutoGen, etc.)** | [Framework examples](integrations/frameworks/) — native MCP client, 5-minute setup |
+| **Want to try without installing anything** | `npm install longmemory` → `createMemory()` in 30 seconds (Section 1) |
+
+---
+
+### All Integrations Are Secret-Free
+
+- **No tokens in config files** — credentials live only in `~/.config/longmemory/client.json` (0600) or host secret stores
+- **MCP stdio by default** — no network exposure unless you enable `--mcp-http`
+- **Governed at the engine** — project, tenant, user, team, role, agent, framework scope enforced on every tool call
+- **Auditable** — every recall/ingest emits structured JSON; dashboard shows activity, decay, timeline
+
+---
+
+See [integrations/README.md](integrations/README.md) for the complete matrix, [docs/mcp.md](docs/mcp.md) for tool details, and [docs/team-memory.md](docs/team-memory.md) for personal/team space operations.
 
 ---
 
@@ -375,6 +463,15 @@ longmemory port --from codex --to longmemory --all
 
 See [MIGRATION.md](MIGRATION.md) and [docs/migration.md](docs/migration.md).
 
+Legacy package migration:
+
+```bash
+npm uninstall openmemory-js && npm install longmemory
+pip uninstall openmemory-py && pip install longmemory-sdk
+```
+
+`openmemory-js@2` and `openmemory-py@2` are forwarding bridges for existing installations. New applications should use `longmemory` and `longmemory-sdk` directly. PyPI's unrelated `longmemory` name is owned by another project, so the official distribution is `longmemory-sdk` while the import remains `longmemory`.
+
 ---
 
 ## 14. Release and Operations
@@ -445,6 +542,13 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/jungdaesuh">
+                    <img src="https://avatars.githubusercontent.com/u/78460559?v=4" width="100;" alt="jungdaesuh"/>
+                    <br />
+                    <sub><b>jungdaesuh</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/dontbanmeplz">
                     <img src="https://avatars.githubusercontent.com/u/59851616?v=4" width="100;" alt="dontbanmeplz"/>
                     <br />
@@ -472,20 +576,13 @@ validator.
                     <sub><b>Stephen Adebayo</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/mameikagou">
                     <img src="https://avatars.githubusercontent.com/u/116348059?v=4" width="100;" alt="mameikagou"/>
                     <br />
                     <sub><b>mrlonely</b></sub>
-                </a>
-            </td>
-		</tr>
-		<tr>
-            <td align="center">
-                <a href="https://github.com/haosenwang1018">
-                    <img src="https://avatars.githubusercontent.com/u/167664334?v=4" width="100;" alt="haosenwang1018"/>
-                    <br />
-                    <sub><b>Sense_wang</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -496,6 +593,13 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/haosenwang1018">
+                    <img src="https://avatars.githubusercontent.com/u/167664334?v=4" width="100;" alt="haosenwang1018"/>
+                    <br />
+                    <sub><b>Sense_wang</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/zfaustk">
                     <img src="https://avatars.githubusercontent.com/u/4340287?v=4" width="100;" alt="zfaustk"/>
                     <br />
@@ -503,17 +607,10 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/suyua9">
-                    <img src="https://avatars.githubusercontent.com/u/273297082?v=4" width="100;" alt="suyua9"/>
+                <a href="https://github.com/fparrav">
+                    <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
                     <br />
-                    <sub><b>suyua9</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/vincenzopalazzo">
-                    <img src="https://avatars.githubusercontent.com/u/17150045?v=4" width="100;" alt="vincenzopalazzo"/>
-                    <br />
-                    <sub><b>Vincenzo Palazzo</b></sub>
+                    <sub><b>Felipe Parra</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -526,10 +623,17 @@ validator.
 		</tr>
 		<tr>
             <td align="center">
-                <a href="https://github.com/fparrav">
-                    <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
+                <a href="https://github.com/vincenzopalazzo">
+                    <img src="https://avatars.githubusercontent.com/u/17150045?v=4" width="100;" alt="vincenzopalazzo"/>
                     <br />
-                    <sub><b>Felipe Parra</b></sub>
+                    <sub><b>Vincenzo Palazzo</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/suyua9">
+                    <img src="https://avatars.githubusercontent.com/u/273297082?v=4" width="100;" alt="suyua9"/>
+                    <br />
+                    <sub><b>suyua9</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -560,6 +664,8 @@ validator.
                     <sub><b>Ayush Singh</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/kishan0725">
                     <img src="https://avatars.githubusercontent.com/u/36665975?v=4" width="100;" alt="kishan0725"/>
@@ -567,8 +673,6 @@ validator.
                     <sub><b>Kishan Lal</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/pc-quiknode">
                     <img src="https://avatars.githubusercontent.com/u/126496711?v=4" width="100;" alt="pc-quiknode"/>
@@ -604,6 +708,8 @@ validator.
                     <sub><b>Naabakk</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/mikemikimike">
                     <img src="https://avatars.githubusercontent.com/u/186855910?v=4" width="100;" alt="mikemikimike"/>
@@ -611,8 +717,6 @@ validator.
                     <sub><b>mikemikimike</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/mgajewskik">
                     <img src="https://avatars.githubusercontent.com/u/47600161?v=4" width="100;" alt="mgajewskik"/>
@@ -648,6 +752,22 @@ validator.
                     <sub><b>Hamza</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
+            <td align="center">
+                <a href="https://github.com/GPT-AGI">
+                    <img src="https://avatars.githubusercontent.com/u/181050363?v=4" width="100;" alt="GPT-AGI"/>
+                    <br />
+                    <sub><b>Ting Zhang</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/RockinPaul">
+                    <img src="https://avatars.githubusercontent.com/u/3741448?v=4" width="100;" alt="RockinPaul"/>
+                    <br />
+                    <sub><b>Paul Zarudnev</b></sub>
+                </a>
+            </td>
             <td align="center">
                 <a href="https://github.com/oantoshchenko">
                     <img src="https://avatars.githubusercontent.com/u/1749531?v=4" width="100;" alt="oantoshchenko"/>
@@ -655,20 +775,11 @@ validator.
                     <sub><b>Oleksandr Antoshchenko</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/lwsinclair">
                     <img src="https://avatars.githubusercontent.com/u/2829939?v=4" width="100;" alt="lwsinclair"/>
                     <br />
                     <sub><b>Lawrence Sinclair</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/jungdaesuh">
-                    <img src="https://avatars.githubusercontent.com/u/78460559?v=4" width="100;" alt="jungdaesuh"/>
-                    <br />
-                    <sub><b>jungdaesuh</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -685,6 +796,8 @@ validator.
                     <sub><b>EikoocS</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/Dhravya">
                     <img src="https://avatars.githubusercontent.com/u/63950637?v=4" width="100;" alt="Dhravya"/>
@@ -699,8 +812,6 @@ validator.
                     <sub><b>Danil Flores</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/DAESA24">
                     <img src="https://avatars.githubusercontent.com/u/173488786?v=4" width="100;" alt="DAESA24"/>
@@ -723,12 +834,14 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/Anush008">
-                    <img src="https://avatars.githubusercontent.com/u/46051506?v=4" width="100;" alt="Anush008"/>
+                <a href="https://github.com/anush008">
+                    <img src="https://avatars.githubusercontent.com/u/46051506?v=4" width="100;" alt="anush008"/>
                     <br />
                     <sub><b>Anush</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/annelchavez-11594">
                     <img src="https://avatars.githubusercontent.com/u/271067077?v=4" width="100;" alt="annelchavez-11594"/>

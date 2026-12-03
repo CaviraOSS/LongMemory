@@ -180,6 +180,14 @@ export class FrequentDirections {
         this.rows = compressed;
     }
 
+    clone(): FrequentDirections {
+        const copy = new FrequentDirections(this.dimension, this.max_rows);
+        // Rows are replaced, never written in place, so the copy can share them.
+        copy.rows = [...this.rows];
+        copy._updates = this._updates;
+        return copy;
+    }
+
     snapshot(): FrequentDirectionsSerialized {
         return {
             kind: 'frequent-directions',
