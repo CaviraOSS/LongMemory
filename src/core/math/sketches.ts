@@ -50,13 +50,34 @@ export type RankedSketchCandidate<T = unknown> = SketchCandidate<T> & {
     score: number;
 };
 
+// Drift vectors dominate the serialized size: each is a dense float array printed as JSON
+// text (~20 KB per entity at 1,024 dimensions). encode_drift_snapshot stores them as
+// base64 float64 instead (~11 KB, exact round-trip); decode accepts both forms so
+// snapshots written before this encoding still load.
+type DriftVectorEncoded = { $f64: string };
+type DriftSerialized = Omit<OjaSerialized, 'vector'> & { vector: number[] | DriftVectorEncoded };
+
+const encode_drift_vector = (vector: readonly number[]): DriftVectorEncoded => ({
+    $f64: Buffer.from(Float64Array.from(vector).buffer).toString('base64'),
+});
+
+const decode_drift_vector = (vector: number[] | DriftVectorEncoded | undefined, dimension: number): number[] => {
+    if (Array.isArray(vector)) return vector;
+    if (vector && typeof vector === 'object' && typeof vector.$f64 === 'string') {
+        const bytes = Buffer.from(vector.$f64, 'base64');
+        if (bytes.length !== dimension * 8) throw new Error('drift vector has wrong encoded length');
+        return Array.from(new Float64Array(bytes.buffer, bytes.byteOffset, dimension));
+    }
+    throw new Error('drift vector is missing or malformed');
+};
+
 export type MemorySketchSerialized = {
     kind: 'memory-sketches';
     version: 1;
     options: Required<MemorySketchOptions>;
     frequencies: Record<FrequencyDomain, CountMinSerialized>;
     worlds: Record<string, FrequentDirectionsSerialized>;
-    drift: Record<string, OjaSerialized>;
+    drift: Record<string, DriftSerialized>;
 };
 
 // State of each entry the first time it changed after checkpoint(); undefined means it did not exist.
@@ -232,7 +253,11 @@ export class MemorySketches {
     }
 
     serialize(): string {
-        return JSON.stringify(this.snapshot());
+        const snapshot = this.snapshot();
+        snapshot.drift = Object.fromEntries(
+            Object.entries(snapshot.drift).map(([id, item]) => [id, { ...item, vector: encode_drift_vector(item.vector as number[]) }]),
+        );
+        return JSON.stringify(snapshot);
     }
 
     restore(value: string | MemorySketchSerialized): void {
@@ -256,7 +281,10 @@ export class MemorySketches {
             frequency_domains.map((domain) => [domain, CountMinSketch.deserialize(data.frequencies[domain])]),
         ) as Record<FrequencyDomain, CountMinSketch>;
         sketches.worlds = new Map(Object.entries(data.worlds).map(([id, item]) => [id, FrequentDirections.deserialize(item)]));
-        sketches.drift = new Map(Object.entries(data.drift).map(([id, item]) => [id, OjaTracker.deserialize(item)]));
+        sketches.drift = new Map(Object.entries(data.drift).map(([id, item]) => [
+            id,
+            OjaTracker.deserialize({ ...item, vector: decode_drift_vector(item.vector, item.dimension) }),
+        ]));
         return sketches;
     }
 }

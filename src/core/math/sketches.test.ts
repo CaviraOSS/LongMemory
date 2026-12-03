@@ -51,3 +51,17 @@ test('rolling back an inner sketch checkpoint keeps what the outer one changed b
     assert.equal(sketches.serialize(), after_outer_write, 'the inner rollback reverted more than its own changes');
     sketches.commit(outer);
 });
+
+test('drift vectors round-trip through the compact serialization and legacy arrays still load', () => {
+    const sketches = new MemorySketches({ vector_dimension: 4 });
+    observe(sketches, 'entity', [0.5, -0.25, 0.125, 0.75]);
+
+    const restored = MemorySketches.deserialize(sketches.serialize());
+    assert.deepEqual(restored.drift_tracker('entity')?.vector, sketches.drift_tracker('entity')?.vector);
+    assert.equal(restored.serialize(), sketches.serialize(), 're-serializing a restored snapshot must be stable');
+
+    const legacy = sketches.snapshot();
+    legacy.drift = Object.fromEntries(Object.entries(legacy.drift).map(([id, item]) => [id, { ...item, vector: [...item.vector] }]));
+    const from_snapshot = MemorySketches.deserialize(legacy);
+    assert.deepEqual(from_snapshot.drift_tracker('entity')?.vector, sketches.drift_tracker('entity')?.vector);
+});
