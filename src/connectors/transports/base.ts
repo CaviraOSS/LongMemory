@@ -26,6 +26,7 @@ export type connector_transport_options = {
     requests_per_second?: number;
     retry_base_ms?: number;
     timeout_ms?: number;
+    max_response_bytes?: number;
     fetch?: typeof fetch;
 };
 
@@ -39,6 +40,7 @@ export abstract class connector_transport implements source_adapter {
     protected readonly max_retries: number;
     protected readonly retry_base_ms: number;
     protected readonly timeout_ms: number;
+    protected readonly max_response_bytes: number;
     private readonly interval_ms: number;
     private next_request_at = 0;
 
@@ -47,6 +49,7 @@ export abstract class connector_transport implements source_adapter {
         this.max_retries = options.max_retries ?? 3;
         this.retry_base_ms = options.retry_base_ms ?? 250;
         this.timeout_ms = options.timeout_ms ?? 30_000;
+        this.max_response_bytes = options.max_response_bytes ?? 64 * 1024 * 1024;
         this.interval_ms = 1_000 / Math.max(0.1, options.requests_per_second ?? 10);
     }
 
@@ -83,10 +86,35 @@ export abstract class connector_transport implements source_adapter {
         const timeout = AbortSignal.timeout(this.timeout_ms);
         const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
         const response = await this.fetcher(url, { ...init, signal });
-        if (response.ok || response.status === 304) return response;
-        const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
-        const detail = (await response.text()).slice(0, 1_000);
-        throw new connector_transport_error('http_error', `${response.status} ${response.statusText}${detail ? `: ${detail}` : ''}`, this.id, response.status, retryable);
+        const capped = this.cap_response(response);
+        if (capped.ok || capped.status === 304) return capped;
+        const retryable = capped.status === 408 || capped.status === 429 || capped.status >= 500;
+        const detail = (await capped.text()).slice(0, 1_000);
+        throw new connector_transport_error('http_error', `${capped.status} ${capped.statusText}${detail ? `: ${detail}` : ''}`, this.id, capped.status, retryable);
+    }
+
+    // Response bodies are remote-controlled: without a cap, .json()/.text()/.arrayBuffer() at the
+    // call sites buffer the whole payload and a hostile or broken endpoint can exhaust memory.
+    private cap_response(response: Response): Response {
+        const declared = Number(response.headers.get('content-length'));
+        if (Number.isFinite(declared) && declared > this.max_response_bytes) {
+            void response.body?.cancel();
+            throw new connector_transport_error('response_too_large', `response exceeds ${this.max_response_bytes} bytes`, this.id);
+        }
+        if (!response.body) return response;
+        const limit = this.max_response_bytes;
+        let seen = 0;
+        const limited = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            transform: (chunk, controller) => {
+                seen += chunk.byteLength;
+                if (seen > limit) {
+                    controller.error(new connector_transport_error('response_too_large', `response exceeds ${limit} bytes`, this.id));
+                    return;
+                }
+                controller.enqueue(chunk);
+            },
+        }));
+        return new Response(limited, { status: response.status, statusText: response.statusText, headers: response.headers });
     }
 
     protected credential(name: string, env_names: readonly string[] = []): string | undefined {
