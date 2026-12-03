@@ -16,6 +16,7 @@
 import { hash_canonical } from '../hash/content_hash.js';
 import { count_tokens } from '../recall/context_builder.js';
 import type { HydroNode } from '../types/hydro_node.js';
+import { asset_event_text } from './project_event_text.js';
 import type { project_memory } from './project_memory.js';
 
 export type memory_asset_type = 'chat_memory' | 'skill' | 'llm_wiki' | 'code_graph';
@@ -260,7 +261,7 @@ export async function register_memory_asset(manager: project_memory, project_id:
         created_at: prior?.created_at ?? at, updated_at: at,
     };
     await manager.ingestProjectEvent(project_id, {
-        kind: 'asset', topic: asset_id, text: `${type}: ${name}\n\n${description}`, at, subjective: true, replace_current: true,
+        kind: 'asset', topic: asset_id, text: asset_event_text(type, name, description), at, subjective: true, replace_current: true,
         source_type: 'asset_registry', source_id: asset.source_type, owner: owner_id,
         metadata: {
             asset_id, asset_type: type, asset_name: name, asset_description: description, asset_owner_id: owner_id,

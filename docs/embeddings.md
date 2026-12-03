@@ -51,6 +51,11 @@ OPENAI_API_KEY=...
 LONGMEMORY_OPENAI_EMBEDDING_MODEL=text-embedding-3-small
 ```
 
+`LONGMEMORY_EMBEDDING_FALLBACK` lists the providers tried, in order, when the
+primary one fails. It defaults to `synthetic`, which keeps ingest and recall
+working during an outage, but with hash vectors that do not match by meaning.
+Set it to `none` to make the call fail instead.
+
 The archived `OM_*` names remain accepted. New deployments should prefer the
 `LONGMEMORY_*` names documented in `.env.example`.
 

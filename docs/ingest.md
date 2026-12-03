@@ -89,20 +89,20 @@ staging `EdgeContext` before it can enter the durable graph.
 
 ## Transaction model
 
-`IngestTransaction` snapshots every ingest-owned mutable store:
+`IngestTransaction` checkpoints every ingest-owned mutable store:
 
 - `DurableGraph` nodes and edges;
 - `EntityResolver` entities, candidates, aliases, and merge mapping;
 - `WorldGraph` worlds and placement history;
 - `InMemoryWorldDB` facts;
 - `InMemoryRecallIndex` hot nodes;
-- `MemorySketches`; and
+- `MemorySketches` statistics; and
 - `WorkingMemory`.
 
 Any parser, resolver, world, edge-handler, grounding, index, sketch, or
-consolidation failure restores all snapshots and throws
-`IngestTransactionError`. Durable graph commit occurs only after every edge
-handler succeeds.
+consolidation failure rolls back every checkpointed store and throws
+`IngestTransactionError`. Only the sketch operations of committed writes are
+persisted. Durable graph commit occurs only after every edge handler succeeds.
 
 Mutable node envelopes (status, confidence, grounding, valid-time) are committed
 with `applyNodeVersion`. The durable id and content hash cannot change.
