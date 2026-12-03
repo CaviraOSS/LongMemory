@@ -13,7 +13,7 @@
  */
 
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { detect_cwd_project } from './cwd_project.js';
 
@@ -67,8 +67,13 @@ export function load_local_config(root: string): local_cli_config {
 
 export function save_local_config(root: string, config: local_cli_config): string {
     const path = resolve(root, '.longmemory', 'config.json');
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    const directory = dirname(path);
+    const existed = existsSync(directory);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (!existed) chmodSync(directory, 0o700);
+    writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    // writeFileSync only applies the mode when it creates the file; an existing file keeps its old mode.
+    chmodSync(path, 0o600);
     return path;
 }
 
