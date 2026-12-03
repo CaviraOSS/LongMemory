@@ -136,6 +136,37 @@ Historical recall uses the same endpoint:
 }
 ```
 
+Without a `permission_context`, recall reads public memories and the default
+project: the configured project (`LONGMEMORY_PROJECT_ID`), or else the name of
+the server process's working directory. That is the project a
+`longmemory_ingest` without `project_id` writes to, so the API finds what agents
+store. A `permission_context` replaces this default: recall then reads only the
+projects, teams, users and sources it names.
+
+## Project context
+
+```http
+POST /v1/project/context
+Content-Type: application/json
+Authorization: Bearer $LONGMEMORY_API_KEY
+```
+
+Returns the same bounded `longmemory.project-context.v1` coding brief as
+`longmemory project context`. The requested project must already exist; the
+route is read-only and never creates a project hierarchy. The API key fixes the
+server identity used for governed asset access, so callers cannot impersonate a
+different user through request fields.
+
+```json
+{
+    "task": "review the release",
+    "project_id": "current",
+    "agent": "opencode",
+    "framework": "opencode",
+    "token_budget": 2048
+}
+```
+
 ## Explain
 
 ```http
@@ -160,6 +191,8 @@ GET /v1/timeline?valid_time=1767225600001&world_id=world%3Apersonal
 ```
 
 Supported query parameters are `text`, `now`, `valid_time`, `recorded_time`, `world_id`, and `entity_names`. Entity names may be repeated or comma-separated.
+
+Without any `permission_*` parameter, the timeline reads public memories and the default project, as recall does. Naming any `permission_*` parameter replaces that default.
 
 ## Stats
 

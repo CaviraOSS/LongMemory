@@ -32,6 +32,15 @@ const provider = (name: string | undefined, fallback: embedding_provider_name): 
     if (!providers.has(normalized as embedding_provider_name)) throw new Error(`unknown embedding provider: ${name}`);
     return normalized as embedding_provider_name;
 };
+// Providers tried after the primary one fails, in order. Unset means `synthetic`; `none`
+// means no fallback, so a provider outage fails the call instead of storing a hash vector.
+// Empty entries, such as one left by a trailing comma, name no provider.
+const fallback_providers = (raw: string | undefined): embedding_provider_name[] => {
+    const names = (raw ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+    if (names.length === 0) return ['synthetic'];
+    if (names.length === 1 && names[0].toLowerCase() === 'none') return [];
+    return names.map((name) => provider(name, 'synthetic'));
+};
 
 export function load_embedding_environment(env: NodeJS.ProcessEnv = process.env): embedding_provider_config | null {
     const selected = value(env, 'LONGMEMORY_EMBEDDING_PROVIDER', 'OM_EMBEDDINGS');
@@ -42,7 +51,7 @@ export function load_embedding_environment(env: NodeJS.ProcessEnv = process.env)
     const default_dimension = selected === 'nvidia' ? 2048 : tier === 'smart' ? 384 : tier === 'deep' ? 1536 : 256;
     return {
         provider: provider(selected, 'synthetic'),
-        fallback: (value(env, 'LONGMEMORY_EMBEDDING_FALLBACK', 'OM_EMBEDDING_FALLBACK') ?? 'synthetic').split(',').map((name) => provider(name.trim(), 'synthetic')),
+        fallback: fallback_providers(value(env, 'LONGMEMORY_EMBEDDING_FALLBACK', 'OM_EMBEDDING_FALLBACK')),
         tier,
         dimension: number_value(env, ['LONGMEMORY_EMBEDDING_DIMENSION', 'OM_VEC_DIM', 'OM_MAX_VECTOR_DIM'], default_dimension, 1),
         timeout_ms: number_value(env, ['LONGMEMORY_EMBEDDING_TIMEOUT_MS', 'OM_EMBED_TIMEOUT_MS'], 30_000, 1),

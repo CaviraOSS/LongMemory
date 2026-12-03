@@ -14,6 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { createMemory } from '../src/index.js';
+import { extract_claims } from '../src/core/engine/claim_extractor.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -73,27 +74,28 @@ async function check_mcp_output(db_path: string) {
         return JSON.parse(content.text);
     };
     try {
-        assert.equal((await call()).hits.length, 8);
         const compact = await call({ k: 2 });
         const verbose = await call({ k: 2, verbose: true });
-        assert.equal(compact.hits.length, 2);
+        assert.equal(compact.items.length, 2);
         assert.equal(verbose.items.length, 2);
         assert.equal(compact.context.text, verbose.context.text);
-        assert.deepEqual(compact.hits.map((hit: any) => hit.id), verbose.items.map((item: any) => item.node.id));
-        assert.ok(!('items' in compact) && !('trace' in compact));
+        assert.deepEqual(compact.items.map((item: any) => item.node.id), verbose.items.map((item: any) => item.node.id));
+        assert.deepEqual(Object.keys(compact.items[0].node), ['id']);
+        assert.equal(typeof verbose.items[0].node.content?.raw, 'string');
+        assert.ok(!JSON.stringify(compact).includes('"vectors":'));
         assert.ok(!JSON.stringify(verbose).includes('"vectors":'));
         assert.ok((await call({ k: 2, verbose: true, include_vectors: true })).items[0].node.vectors.semantic.length > 0);
-        assert.ok((await call({ verbose: true })).items.length > 8);
+        assert.ok((await call({ verbose: true })).items.length > 2);
         for (const mode of ['historical', 'associative', 'world_grounded']) {
             const result = await call({ mode, k: 1, token_budget: 64 });
-            assert.ok(result.hits.length <= 1);
+            assert.ok(result.items.length <= 1);
             assert.ok(result.context.tokens_used <= 64);
             const full = await call({ mode, verbose: true });
             assert.ok('trace' in full);
             assert.ok(!JSON.stringify(full).includes('"vectors":'));
         }
         const empty = await call({ mode: 'historical', query: 'qzxnonexistent' });
-        assert.equal(empty.hits.length, 0);
+        assert.equal(empty.items.length, 0);
         assert.equal(empty.context.text, '');
         for (const extra of [{ k: 0 }, { k: 1.5 }, { project_id: 'other-project' }, { user_id: 'other-user' }]) {
             const denied = await client.callTool({ name: 'longmemory_recall', arguments: { query: 'release checklist', mode: 'strict', ...extra } });
@@ -146,6 +148,12 @@ async function main() {
     assert.ok(worlds.some((world) => world.id === 'release-check' || world.name === 'release-check'), 'the ingested world should be listed');
 
     await memory.close();
+    assert.deepEqual(extract_claims('I prefer dark mode\nI prefer light mode').map((claim) => claim.object), ['dark mode', 'light mode']);
+    assert.deepEqual(extract_claims('I prefer dark mode because it reduces eye\nstrain.').map((claim) => claim.object), ['dark mode because it reduces eye strain']);
+    assert.deepEqual(extract_claims('- I prefer dark mode\n- Alice is in Paris').map((claim) => [claim.predicate, claim.object]), [
+        ['prefers', 'dark mode'],
+        ['located_in', 'paris'],
+    ]);
     const preferences = createMemory({ store: 'memory', embedding_dimension: 2 });
     try {
         const at = Date.now() - 1000;

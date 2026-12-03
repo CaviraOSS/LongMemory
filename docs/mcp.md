@@ -51,7 +51,8 @@ longmemory serve --db ./longmemory.db --mcp-http
 The endpoint is `http://127.0.0.1:7331/mcp`. REST and MCP share one in-process
 memory engine. When `LONGMEMORY_API_KEY` is set, MCP requires the same bearer
 token or `X-API-Key` as `/v1/*`. `LONGMEMORY_MCP_HTTP=true` also enables it for
-`pnpm serve`.
+`pnpm serve`. `LONGMEMORY_PROJECT_ID` gives every HTTP client one project, as
+`--project` does for stdio; a call that names a different project is rejected.
 
 ## Tools
 
@@ -81,11 +82,9 @@ snapshots.
 
 ### Recall output
 
-`longmemory_recall` returns `context` (`text`, `tokens_used`, `budget`) and
-`hits` (`id`, `observed_at`, `score`, `status`, `text`) by default.
-`observed_at` is epoch milliseconds. Pass `k` (1–1000) to limit hits; compact
-output defaults to 8. `token_budget` limits context text, while each hit keeps
-its summary or raw text, so it is not a total response size limit.
+`longmemory_recall` defaults to a budgeted context packet and compact hit ids
+and scores without raw embedding vectors. Pass `k` (1–1000) to cap candidate
+hits and `token_budget` to bound context text.
 
 ```json
 {
@@ -97,22 +96,24 @@ its summary or raw text, so it is not a total response size limit.
 }
 ```
 
-Clients that consume full nodes or traces should pass `verbose: true`. This
-returns the existing `items`/`context`/`trace` structure, or `timeline`/`trace`
-for historical recall, with the existing permission filtering. Without `k`,
-verbose output keeps the engine's candidate count. Vectors are omitted from
-recall responses unless both `verbose: true` and `include_vectors: true` are
-set, including when `LONGMEMORY_MCP_INCLUDE_VECTORS` is enabled globally.
+Clients that need full memory records and complete diagnostic traces without raw
+embedding vectors can pass `verbose: true`. Pass `include_vectors: true` to
+include full records with raw embedding vectors.
 
-Historical recall keeps the engine's chronological ordering. Its compact
-output applies `k` to the first timeline entries and builds budgeted context
-from them; verbose output returns the complete timeline.
+In `historical` mode, compact output bounds timeline entries by `k` (when
+provided) and `token_budget`; `verbose: true` returns the complete timeline.
 
 Asset catalog calls discover governed Chat Memory, Skill, LLM-Wiki, and
 CodeGraph records or assemble a target-specific loadout. Asset management is a
 write tool, requires owner or explicit `manage` ACL, and is blocked by MCP
 read-only mode. Runtime configuration fixes user/team/role/agent/framework
 identity; tool arguments cannot impersonate another configured agent.
+
+Tools with an optional `project_id` resolve an omitted value to the same
+default project: the configured one (`--project` or `LONGMEMORY_PROJECT_ID`),
+or else the name of the server process's working directory. A
+`longmemory_ingest` without `project_id` is therefore found by a
+`longmemory_recall` without `project_id`.
 
 ## Resources
 
@@ -129,6 +130,9 @@ identity; tool arguments cannot impersonate another configured agent.
 - `longmemory://entity/{entity_id}`
 - `longmemory://world/{world_id}`
 - `longmemory://memory/{node_id}`
+
+The summary's `open_tasks` lists the tasks whose latest status is `open`,
+`active` or `blocked`; a task marked `completed`, `resolved` or `stale` leaves it.
 
 Direct memory, entity, and world reads enforce configured user and project
 scope. Denied candidates are removed from MCP diagnostic traces as well as
@@ -160,3 +164,57 @@ const { server, runtime } = create_longmemory_mcp({
 
 `allowed_tools` can reduce the advertised tools. Unknown names are rejected at
 startup, and omitted tools are not registered.
+
+A host that creates a runtime per request can pass one `mcp_project_cache` as
+`project_cache` to each, so later requests reuse the project state an earlier
+write built instead of replaying the project. Only writes add project state to
+the cache; a read uses it once a write has built it and otherwise builds its
+own for that request. Runtimes that share a cache must
+use the same tenant, connector registry and store read-only setting; call the
+cache's `close()` at shutdown. The HTTP server does this in control mode.
+
+## Spaces
+
+Every read tool accepts an optional `space` parameter:
+
+- `personal` — the caller's private partition.
+- `team:<id>` — a shared team partition.
+- `all` — read-only aggregate of personal plus every accessible team.
+
+Every write tool accepts `personal` or `team:<id>`; `all` is rejected with `read_only`.
+
+Space selection precedence:
+1. Explicit tool argument.
+2. `X-LongMemory-Space` header (HTTP) or `LONGMEMORY_SPACE` (local).
+3. The token's default space (`personal` for legacy tokens, the configured space for team tokens).
+4. With several accessible spaces and no explicit scope, reads use `all`; single-space responses keep their shape with additive `space`/`space_label` fields.
+
+`project_context` with `all` returns per-space packets. A missing project yields `project_missing` in the packet and creates nothing.
+
+## Authentication
+
+Two authentication modes exist:
+
+### Legacy mode (single identity)
+- One `LONGMEMORY_API_KEY` (or `LONGMEMORY_TOKEN` via env).
+- All requests share the same identity.
+- No space selection; all data is in a single partition.
+
+### Control mode (per-user tokens, spaces, roles)
+- Server started with `LONGMEMORY_CONTROL_DB` pointing to a control SQLite database.
+- `longmemory auth:init` creates the first admin user and prints a token (`lm_<id>_<secret>`).
+- Users are created with `users:create`; teams with `teams:create` and `teams:add`.
+- Tokens are created with `tokens:create`, optionally written to a file with `--write`.
+- Tokens are SHA-256 hashed at rest, compared with timing-safe equality, revocable, and optionally expiring.
+- Clients configure with `auth:login --server <url> --token-file <path> [--space <space>]`, which writes a `0600` client config at `~/.config/longmemory/client.json` (directory `0700`).
+- The client config stores the normalized server URL, the token, the space (when supplied), and `project_id: null`. A server URL without a token, or a token without a server URL, is a configuration error — no fallback to local mode.
+- Every MCP request is authorized with its own token, so a revoked token or a
+  removed team member loses access on the next request. The project state an
+  MCP write builds for a personal or team space is kept for later MCP requests
+  into that space. Reads, a viewer's included, use it once a write has built it
+  and build their own per request until then. It includes the connectors
+  `longmemory_sync_connector` links and their cursors, so a repeat sync reports
+  the items it already imported as unchanged, as in legacy mode.
+- REST and MCP tools run with the token's identity. `POST /v1/ingest` makes `user_id` optional; when present it must equal the token user, otherwise `403 identity_mismatch`.
+- Read-only servers and `viewer` roles reject write-capable tools before any mutation.
+- `GET /v1/whoami` is available for client validation and installer checks.

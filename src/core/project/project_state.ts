@@ -60,6 +60,7 @@ export type project_node_record = {
     text: string;
     status: string | null;
     at: number;
+    valid_from?: number;
 };
 
 export type project_source_link = project_source_summary & {
@@ -84,6 +85,7 @@ export class project_state {
     readonly nodes = new Map<string, project_node_record>();
     readonly current_by_topic = new Map<string, string>();
     readonly sources = new Map<string, project_source_link>();
+    // The latest sync report of each connector, by the report's connector_id, without its plans.
     readonly sync_reports: connector_sync_report[] = [];
     readonly code_nodes = new Set<string>();
     readonly decision_nodes = new Set<string>();
@@ -105,10 +107,34 @@ export class project_state {
 
     constructor(readonly project: ProjectWorld) { }
 
-    record(node: HydroNode, event: project_event, event_id: string): void {
+    // Keeps report as its connector's latest, without the plans: the caller of the sync received
+    // them with the report, and they hold the content of every item the sync mapped, so keeping
+    // every report would grow the state with each sync for as long as the state is kept.
+    record_sync(report: connector_sync_report): void {
+        const kept = { ...report, plans: [] };
+        const prior = this.sync_reports.findIndex((item) => item.connector_id === report.connector_id);
+        if (prior < 0) this.sync_reports.push(kept);
+        else this.sync_reports[prior] = kept;
+    }
+
+    record(node: HydroNode, event: project_event, event_id: string, replaced = false): void {
         const topic = event.topic ?? event.kind;
-        this.nodes.set(node.id, { node_id: node.id, event_id, kind: event.kind, topic, text: event.text, status: event.status ?? null, at: event.at ?? node.temporal.recorded_at });
-        if (event.status !== 'completed' && event.status !== 'resolved' && event.status !== 'stale') this.current_by_topic.set(`${event.kind}:${topic}`, node.id);
+        const at = event.at ?? node.temporal.recorded_at;
+        const valid_from = node.temporal.valid_from;
+        this.nodes.set(node.id, { node_id: node.id, event_id, kind: event.kind, topic, text: event.text, status: event.status ?? null, at, valid_from });
+        if (node.state.status === 'active' && node.temporal.superseded_at === null) {
+            const key = `${event.kind}:${topic}`;
+            const prior_id = this.current_by_topic.get(key);
+            const prior = prior_id ? this.nodes.get(prior_id) : undefined;
+            const prior_valid = prior?.valid_from ?? prior?.at ?? -Infinity;
+            const prior_at = prior?.at ?? -Infinity;
+            // A node that superseded the prior topic node always becomes current; otherwise match
+            // timeline_builder's (valid_from, recorded_at) ordering so live and hydrate agree.
+            if (replaced || !prior || valid_from > prior_valid || (valid_from === prior_valid && at >= prior_at)) {
+                this.current_by_topic.delete(key);
+                this.current_by_topic.set(key, node.id);
+            }
+        }
         const target = event.kind === 'decision' ? this.decision_nodes
             : event.kind === 'task' ? this.task_nodes
                 : event.kind === 'convention' || event.kind === 'preference' ? this.convention_nodes
