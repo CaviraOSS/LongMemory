@@ -443,3 +443,58 @@ test('historical recall returns a timeline bounded by the budget, as ids and sma
     }
     await runtime.close();
 });
+
+test('recall with space all caps merged items by k and keeps full records and per-space traces under verbose', async () => {
+    const f = fixture();
+    const { ingest, recall } = recall_runtime(f.runtime());
+    await ingest({ project_id: 'release', text: 'Deploy checklist alpha: verify release artifact in personal space.', source: 'test', space: 'personal' });
+    await ingest({ project_id: 'release', text: 'Deploy checklist beta: verify release artifact in team core space.', source: 'test', space: 'team:core' });
+
+    const capped = parse(await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'strict', space: 'all', token_budget: 512, k: 1 }));
+    assert.equal(capped.items.length, 1);
+    assert.equal(capped.item_count, 1);
+    assert.equal(capped.traces, undefined);
+
+    const verbose_text = (await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'strict', space: 'all', token_budget: 512, verbose: true })).content[0].text;
+    const verbose = JSON.parse(verbose_text);
+    assert.equal(verbose.items.length, 2);
+    assert.ok(verbose.items.every((item: any) => typeof item.node?.content?.raw === 'string'));
+    assert.ok(!verbose_text.includes('"vectors":'));
+    assert.equal(verbose.traces.length, 3);
+    assert.ok(verbose.traces.some((entry: any) => entry.space === 'personal' && entry.trace));
+    assert.ok(verbose.traces.some((entry: any) => entry.space === 'team:core' && entry.trace));
+    await f.close();
+});
+
+test('historical recall with verbose returns the complete timeline and preserves items and context across single and all spaces', async () => {
+    const f = fixture();
+    const { ingest, recall } = recall_runtime(f.runtime());
+    for (let index = 0; index < 4; index += 1) {
+        await ingest({ project_id: 'release', text: `Deploy checklist step ${index}: verify release artifact ${index}.`, source: 'test', space: 'personal' });
+        await ingest({ project_id: 'release', text: `Team deploy checklist step ${index}: verify release artifact ${index}.`, source: 'test', space: 'team:core' });
+    }
+
+    const single_compact = parse(await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'historical', space: 'personal', token_budget: 64, k: 1 }));
+    assert.ok(single_compact.timeline.entries.length <= 1);
+
+    const single_verbose_text = (await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'historical', space: 'personal', token_budget: 64, k: 1, verbose: true })).content[0].text;
+    const single_verbose = JSON.parse(single_verbose_text);
+    assert.equal(single_verbose.timeline.entries.length, 4);
+    assert.equal(single_verbose.items.length, 4);
+    assert.equal(typeof single_verbose.context?.text, 'string');
+    assert.equal(single_verbose.trace.omitted_entries, 0);
+    assert.ok(!single_verbose_text.includes('"vectors":'));
+
+    const all_compact = parse(await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'historical', space: 'all', token_budget: 64, k: 1 }));
+    assert.ok(all_compact.timeline.entries.length <= 1);
+    assert.ok(all_compact.items.length <= 1);
+
+    const all_verbose_text = (await recall({ project_id: 'release', query: 'deploy checklist release artifact', mode: 'historical', space: 'all', token_budget: 64, k: 1, verbose: true })).content[0].text;
+    const all_verbose = JSON.parse(all_verbose_text);
+    assert.equal(all_verbose.timeline.entries.length, 8);
+    assert.equal(all_verbose.items.length, 8);
+    assert.equal(typeof all_verbose.context?.text, 'string');
+    assert.equal(all_verbose.traces.length, 3);
+    assert.ok(!all_verbose_text.includes('"vectors":'));
+    await f.close();
+});

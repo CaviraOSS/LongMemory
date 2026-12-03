@@ -97,11 +97,15 @@ hits and `token_budget` to bound context text.
 ```
 
 Clients that need full memory records and complete diagnostic traces without raw
-embedding vectors can pass `verbose: true`. Pass `include_vectors: true` to
+embedding vectors can pass `verbose: true` (in multi-space `space: "all"` calls,
+per-space traces are included under `traces`). Pass `include_vectors: true` to
 include full records with raw embedding vectors.
 
 In `historical` mode, compact output bounds timeline entries by `k` (when
-provided) and `token_budget`; `verbose: true` returns the complete timeline.
+provided) and `token_budget`; `verbose: true` returns the complete timeline
+alongside the same top-level `items` and `context` fields. When `space: "all"`
+is used, `k` caps merged hits across spaces (except `historical` mode with
+`verbose: true`, which preserves the complete timeline).
 
 Asset catalog calls discover governed Chat Memory, Skill, LLM-Wiki, and
 CodeGraph records or assemble a target-specific loadout. Asset management is a

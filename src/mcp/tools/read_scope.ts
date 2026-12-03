@@ -65,6 +65,7 @@ type scoped_recall_entry = {
     evidence?: number;
     bundled_items?: number;
     within_budget?: boolean;
+    trace?: unknown;
 };
 
 type merged_recall = {
@@ -84,6 +85,7 @@ type merged_recall = {
     evidence: number;
     bundled_items: number;
     within_budget: boolean;
+    traces?: Array<{ space: string; space_label: string; trace?: unknown }>;
 };
 
 // The reply body of a recall with nothing to read: a space with no project, a space whose recall
@@ -100,8 +102,19 @@ export const empty_recall = (budget: number) => ({
     within_budget: true,
 });
 
-export function merge_scoped_recall(results: scoped_recall_entry[], budget: number): merged_recall {
-    if (results.length === 0) return { space: 'all', spaces: [], ...empty_recall(budget) };
+export function merge_scoped_recall(
+    results: scoped_recall_entry[],
+    budget: number,
+    options: { k?: number; verbose?: boolean } = {},
+): merged_recall {
+    if (results.length === 0) {
+        return {
+            space: 'all',
+            spaces: [],
+            ...empty_recall(budget),
+            ...(options.verbose ? { traces: [] } : {}),
+        };
+    }
 
     const items_map = new Map<string, recall_item>();
     const timeline_entries_map = new Map<string, { id: string; recorded_at: number }>();
@@ -128,15 +141,22 @@ export function merge_scoped_recall(results: scoped_recall_entry[], budget: numb
         }
     }
 
-    const items = Array.from(items_map.values()).sort((a, b) => {
+    const sorted_items = Array.from(items_map.values()).sort((a, b) => {
         if (a.score !== undefined && b.score !== undefined) return b.score - a.score;
         return 0;
     });
 
-    const timeline_entries = Array.from(timeline_entries_map.values()).sort((a, b) => {
+    const sorted_timeline_entries = Array.from(timeline_entries_map.values()).sort((a, b) => {
         if (b.recorded_at !== a.recorded_at) return b.recorded_at - a.recorded_at;
         return a.id.localeCompare(b.id);
     });
+
+    const preserve_full_timeline = Boolean(options.verbose && sorted_timeline_entries.length > 0);
+    const items = options.k !== undefined && !preserve_full_timeline ? sorted_items.slice(0, options.k) : sorted_items;
+    const timeline_entries = options.k !== undefined && !options.verbose
+        ? sorted_timeline_entries.slice(0, options.k)
+        : sorted_timeline_entries;
+    const item_count = options.k !== undefined && !preserve_full_timeline ? items.length : total_item_count;
 
     const merged_context = results
         .map((r) => {
@@ -163,9 +183,16 @@ export function merge_scoped_recall(results: scoped_recall_entry[], budget: numb
         context: { text: merged_context },
         tokens_used: total_tokens_used,
         budget,
-        item_count: total_item_count,
+        item_count,
         evidence: total_evidence,
         bundled_items: total_bundled_items,
         within_budget: total_within_budget,
+        ...(options.verbose ? {
+            traces: results.map((r) => ({
+                space: r.space,
+                space_label: r.space_label,
+                ...(r.trace !== undefined ? { trace: r.trace } : {}),
+            })),
+        } : {}),
     };
 }

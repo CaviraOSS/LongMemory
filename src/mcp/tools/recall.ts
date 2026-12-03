@@ -52,7 +52,13 @@ const context_trace = <trace extends { candidates: readonly trace_candidate[] }>
     return { ...trace, candidates, omitted_candidates: trace.candidates.length - candidates.length };
 };
 
-const shape_ranked = (result: ranked_recall, full_records: boolean) => {
+const shape_ranked = (result: ranked_recall, full_records: boolean, verbose: boolean) => {
+    if (verbose) {
+        return {
+            ...result,
+            items: result.items.map((item) => reply_item(item, true)),
+        };
+    }
     const included = new Set(result.context.items.map((node) => node.id));
     const compact = {
         trace: context_trace(result.trace, included),
@@ -76,12 +82,26 @@ const shape_ranked = (result: ranked_recall, full_records: boolean) => {
 // Historical recall returns every relevant version of every memory, so the reply keeps only the
 // versions that fit the token budget, ranking those valid or believed at the query time, then the
 // current ones, then the most recently recorded. Entries keep their ids, times and labels; their
-// records come only with vectors.
+// records come only with vectors (or verbose: true, which returns the complete timeline).
 const query_rank = (entry: TimelineEntry) => Number(entry.valid_at_query || entry.believed_at_query) * 2 + Number(entry.is_current);
 
-const shape_historical = (result: HistoricalRecallResult, budget: number, full_records: boolean, k?: number) => {
+const shape_historical = (result: HistoricalRecallResult, budget: number, full_records: boolean, k?: number, verbose = false) => {
     const { timeline, trace } = result;
     const ranked = [...timeline.entries].sort((a, b) => query_rank(b) - query_rank(a) || b.recorded_at - a.recorded_at);
+    if (verbose) {
+        const context = build_context_packet(ranked, budget, { query_terms: trace.intent.terms });
+        return {
+            items: timeline.entries.map((entry) => ({ node: entry.node })),
+            timeline,
+            context,
+            tokens_used: context.tokens_used,
+            budget,
+            item_count: timeline.entries.length,
+            bundled_items: context.bundled_items,
+            within_budget: context.within_budget,
+            trace: { ...trace, omitted_entries: 0 },
+        };
+    }
     const bounded = k === undefined ? ranked : ranked.slice(0, k);
     const context = build_context_packet(bounded, budget, { query_terms: trace.intent.terms });
     const included = new Set(context.items.map((node) => node.id));
@@ -111,8 +131,8 @@ const shape_historical = (result: HistoricalRecallResult, budget: number, full_r
 };
 
 // The reply body of one space's recall, the same for a single-space and an all-spaces recall.
-const shape_recall = (result: recall_result, budget: number, full_records: boolean, k?: number) =>
-    'timeline' in result ? shape_historical(result, budget, full_records, k) : shape_ranked(result, full_records);
+const shape_recall = (result: recall_result, budget: number, full_records: boolean, k?: number, verbose = false) =>
+    'timeline' in result ? shape_historical(result, budget, full_records, k, verbose) : shape_ranked(result, full_records, verbose);
 
 // An all-spaces entry: the space's reply body, with the fields a ranked body lacks defaulted.
 const recall_entry = (space: { id: string; label: string }, body: ReturnType<typeof shape_recall>) => ({
@@ -155,7 +175,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
                         world_id,
                         permission_context: recall_permission(child.access, input.user_id, project_id),
                     });
-                    results.push(recall_entry(space, shape_recall(result, scoped_budget, full_records || verbose, input.k)));
+                    results.push(recall_entry(space, shape_recall(result, scoped_budget, full_records, input.k, verbose)));
                 } catch (error) {
                     // One inaccessible or damaged partition must not hide the other spaces' results.
                     results.push({
@@ -167,7 +187,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
                     });
                 }
             }
-            return merge_scoped_recall(results, budget);
+            return merge_scoped_recall(results, budget, { k: input.k, verbose });
         }
 
         const space = scopes[0];
@@ -187,15 +207,8 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
             world_id,
             permission_context: recall_permission(child.access, input.user_id, project_id),
         });
-        if (verbose) {
-            return {
-                ...result,
-                space: space.id,
-                space_label: space.label,
-            };
-        }
         return {
-            ...shape_recall(result, budget, full_records, input.k),
+            ...shape_recall(result, budget, full_records, input.k, verbose),
             space: space.id,
             space_label: space.label,
         };

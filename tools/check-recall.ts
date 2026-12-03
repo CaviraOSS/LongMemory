@@ -84,6 +84,7 @@ async function check_mcp_output(db_path: string) {
         assert.equal(typeof verbose.items[0].node.content?.raw, 'string');
         assert.ok(!JSON.stringify(compact).includes('"vectors":'));
         assert.ok(!JSON.stringify(verbose).includes('"vectors":'));
+        assert.ok((await call({ k: 2, include_vectors: true })).items[0].node.vectors.semantic.length > 0);
         assert.ok((await call({ k: 2, verbose: true, include_vectors: true })).items[0].node.vectors.semantic.length > 0);
         assert.ok((await call({ verbose: true })).items.length > 2);
         for (const mode of ['historical', 'associative', 'world_grounded']) {
@@ -92,7 +93,13 @@ async function check_mcp_output(db_path: string) {
             assert.ok(result.context.tokens_used <= 64);
             const full = await call({ mode, verbose: true });
             assert.ok('trace' in full);
+            assert.ok(Array.isArray(full.items));
+            assert.equal(typeof full.context?.text, 'string');
             assert.ok(!JSON.stringify(full).includes('"vectors":'));
+            if (mode === 'historical') {
+                assert.equal(full.timeline.entries.length, 10);
+                assert.equal(full.items.length, 10);
+            }
         }
         const empty = await call({ mode: 'historical', query: 'qzxnonexistent' });
         assert.equal(empty.items.length, 0);
