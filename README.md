@@ -374,7 +374,7 @@ Finite commands emit stable JSON outside a TTY or when `--json` is supplied. The
 
 ## 9. Dashboard and VS Code
 
-The Next.js dashboard provides health, memory browsing, ingestion, search, project selection, activity, decay, settings, timelines, and memory-aware chat through a same-origin API proxy.
+The Next.js dashboard provides health, memory browsing, ingestion, search, project selection, activity, decay, settings, timelines, and memory-aware chat through a same-origin API proxy. The chat page synthesizes answers from retrieved memories with local heuristics — it does not call a language model, so no LLM provider or API key is involved.
 
 ```bash
 pnpm --dir dashboard build
