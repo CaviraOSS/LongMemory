@@ -50,9 +50,12 @@ jobs:
                   cache-from: type=gha
                   cache-to: type=gha,mode=max
             - run: docker compose config --quiet
+              env:
+                  LONGMEMORY_API_KEY: ci-verification-key
             - name: Verify health endpoint
               run: |
-                  docker run --detach --name longmemory --publish 7331:7331 longmemory:verify
+                  docker run --detach --name longmemory --publish 7331:7331 \
+                      --env LONGMEMORY_API_KEY=ci-verification-key longmemory:verify
                   for attempt in $(seq 1 30); do
                     if curl --fail --silent http://127.0.0.1:7331/health; then exit 0; fi
                     sleep 2
