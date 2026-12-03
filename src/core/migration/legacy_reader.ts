@@ -13,7 +13,7 @@
  */
 
 
-import { readFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 
@@ -100,8 +100,15 @@ function read_jsonl(source_path: string, text: string): legacy_read_result {
 
 export function read_legacy_source(path: string): legacy_read_result {
     const source_path = resolve(path);
-    const prefix = readFileSync(source_path).subarray(0, 16).toString('utf8');
-    if (prefix === 'SQLite format 3\0') return read_sqlite(source_path);
+    // Read only the magic bytes: readFileSync would buffer the entire source just for format detection.
+    const head = Buffer.alloc(16);
+    const fd = openSync(source_path, 'r');
+    try {
+        readSync(fd, head, 0, 16, 0);
+    } finally {
+        closeSync(fd);
+    }
+    if (head.toString('utf8') === 'SQLite format 3\0') return read_sqlite(source_path);
     const text = readFileSync(source_path, 'utf8');
     if (extname(source_path).toLowerCase() === '.jsonl') return read_jsonl(source_path, text);
     try {
