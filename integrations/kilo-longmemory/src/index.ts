@@ -51,6 +51,7 @@ export const create_server = (deps: { resolve?: context_resolver } = {}): Plugin
         'chat.message': async (message_input, output) => {
             const task = message_text(output.parts);
             if (!task) return;
+            if (!tasks.has(message_input.sessionID) && tasks.size >= 256) tasks.delete(tasks.keys().next().value as string);
             tasks.set(message_input.sessionID, task);
             cache.invalidate(message_input.sessionID);
         },

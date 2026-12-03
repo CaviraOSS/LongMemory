@@ -266,6 +266,14 @@ export async function resolve_context(options: context_options): Promise<string 
     }
 }
 
+const max_cached_sessions = 256;
+
+const remember = <K, V>(map: Map<K, V>, key: K, value: V): void => {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    if (map.size > max_cached_sessions) map.delete(map.keys().next().value as K);
+};
+
 export class session_context_cache {
     private readonly entries = new Map<string, { task: string; context: Promise<string | null> }>();
 
@@ -278,7 +286,7 @@ export class session_context_cache {
         const context = Promise.resolve()
             .then(() => this.resolver({ ...options, task }))
             .catch(() => null);
-        this.entries.set(session_id, { task, context });
+        remember(this.entries, session_id, { task, context });
         return context;
     }
 

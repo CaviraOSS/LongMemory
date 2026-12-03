@@ -34,6 +34,7 @@ export default Plugin.define({
         await ctx.session.hook('prompt', (event) => {
             const task = event.prompt.text.trim();
             if (!task) return;
+            if (!tasks.has(event.sessionID) && tasks.size >= 256) tasks.delete(tasks.keys().next().value as string);
             tasks.set(event.sessionID, task);
             cache.invalidate(event.sessionID);
         });
