@@ -22,7 +22,9 @@ export type server_config = {
     host: string;
     port: number;
     api_key: string | null;
+    control_db_path: string | null;
     mcp_http: boolean;
+    mcp_project_id?: string;
     max_payload_size: number;
     rate_limit: rate_limit_config;
     log_auth: boolean;
@@ -59,13 +61,30 @@ const bool_alias = (env: NodeJS.ProcessEnv, keys: string[], fallback: boolean) =
     throw new Error(`${keys[0]} must be true or false`);
 };
 
+const loopback_hosts = new Set(['127.0.0.1', 'localhost', '::1', '::']);
+
+function require_api_key_for_exposed_binds(config: server_config): void {
+    // Control mode authenticates every request with a per-user bearer token, so the shared API key
+    // is neither required nor honored on exposed binds.
+    if (config.control_db_path) return;
+    const exposed = !loopback_hosts.has(config.host) || config.mcp_http;
+    if (exposed && !config.api_key) {
+        throw new Error(
+            'LONGMEMORY_API_KEY is required when LONGMEMORY_HOST is not loopback or LONGMEMORY_MCP_HTTP is enabled. ' +
+            'Set LONGMEMORY_API_KEY, bind to 127.0.0.1, or disable LONGMEMORY_MCP_HTTP.',
+        );
+    }
+}
+
 export function load_server_config(env: NodeJS.ProcessEnv = process.env): server_config {
     const embeddings = create_embedding_environment(env, { logger: (message) => console.warn(`[longmemory] ${message}`) });
-    return {
+    const config: server_config = {
         host: first(env, 'LONGMEMORY_HOST', 'OM_HOST') || '127.0.0.1',
         port: num_alias(env, ['LONGMEMORY_PORT', 'PORT', 'OM_PORT'], 7331, 0, 65_535),
         api_key: first(env, 'LONGMEMORY_API_KEY', 'OM_API_KEY') || null,
+        control_db_path: first(env, 'LONGMEMORY_CONTROL_DB') || null,
         mcp_http: bool(env, 'LONGMEMORY_MCP_HTTP', false),
+        mcp_project_id: first(env, 'LONGMEMORY_PROJECT_ID'),
         max_payload_size: num_alias(env, ['LONGMEMORY_MAX_PAYLOAD_SIZE', 'OM_MAX_PAYLOAD_SIZE'], 1_048_576, 1_024, 1_073_741_824),
         rate_limit: {
             enabled: bool_alias(env, ['LONGMEMORY_RATE_LIMIT_ENABLED', 'OM_RATE_LIMIT_ENABLED'], false),
@@ -80,6 +99,8 @@ export function load_server_config(env: NodeJS.ProcessEnv = process.env): server
         memory: {
             store: 'sqlite',
             db_path: first(env, 'LONGMEMORY_DB_PATH', 'OM_DB_PATH') || './longmemory.db',
+            tenant_id: first(env, 'LONGMEMORY_TENANT_ID', 'OM_TENANT_ID') || 'default',
+            user_id: first(env, 'LONGMEMORY_USER_ID', 'OM_USER_ID') || 'default',
             enable_cold_log: bool(env, 'LONGMEMORY_ENABLE_COLD_LOG', false),
             enable_consolidation: bool_alias(env, ['LONGMEMORY_ENABLE_CONSOLIDATION', 'OM_AUTO_REFLECT'], false),
             max_context_tokens: num_alias(env, ['LONGMEMORY_MAX_CONTEXT_TOKENS'], 2_048, 64, 1_000_000),
@@ -97,4 +118,9 @@ export function load_server_config(env: NodeJS.ProcessEnv = process.env): server
             } : {}),
         },
     };
+    if (config.control_db_path && config.api_key) {
+        console.warn('[longmemory] LONGMEMORY_API_KEY is ignored in control mode; use per-user bearer tokens');
+    }
+    require_api_key_for_exposed_binds(config);
+    return config;
 }

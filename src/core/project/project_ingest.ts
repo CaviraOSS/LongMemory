@@ -17,6 +17,7 @@ import { hash_canonical } from '../hash/content_hash.js';
 import type { long_memory } from '../create_memory.js';
 import { sync_connector, type connector_sync_options, type connector_sync_report } from '../connectors/connector_ingest.js';
 import type { HydrographImportPlan, planned_node } from '../connectors/source_event.js';
+import type { HydroNode } from '../types/hydro_node.js';
 import { project_contract_to_memory, project_permission, type ProjectWorld, type project_world_kind } from './project_world.js';
 import type { project_event, project_source_link, project_state } from './project_state.js';
 
@@ -32,7 +33,7 @@ const event_world: Record<project_event['kind'], project_world_kind> = {
 
 const replace_by_default = new Set<project_event['kind']>(['architecture', 'decision', 'requirement', 'goal', 'constraint', 'task', 'preference', 'convention', 'deployment', 'agent_state', 'code_fact', 'skill', 'asset']);
 
-const event_plan = (project: ProjectWorld, state: project_state, event: project_event, at: number): { plan: HydrographImportPlan; event_id: string; key: string } => {
+const event_plan = (project: ProjectWorld, state: project_state, event: project_event, at: number, vector?: number[] | null): { plan: HydrographImportPlan; event_id: string; node_id: string } => {
     const topic = event.topic ?? event.kind;
     const event_id = event.id ?? `project-event:${hash_canonical([project.project_id, event.kind, topic, event.text, at]).slice(0, 24)}`;
     const checksum = event.checksum ?? hash_canonical([event.text, event.metadata ?? {}, event.commit ?? null, event.file_path ?? null]);
@@ -105,9 +106,11 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
             citation: { source_type: event.source_type ?? 'project_fact', external_id: event.external_id ?? event_id, url: event.url ?? null, repo: event.repo ?? null, branch: event.branch ?? null, commit: event.commit ?? null, file_path: event.file_path ?? null, line_start: event.line_start ?? null, line_end: event.line_end ?? null, checksum },
         },
         conflict_behavior: (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
+        vector,
     };
     const current = state.current_by_topic.get(`${event.kind}:${topic}`);
-    const should_replace = event.replace_current ?? replace_by_default.has(event.kind);
+    // An identical event in the same millisecond plans the current node itself, which it must not supersede.
+    const should_replace = (event.replace_current ?? replace_by_default.has(event.kind)) && current !== node.id;
     const plan: HydrographImportPlan = {
         connector_id: `project:${project.project_id}`,
         source_type: node.source_type,
@@ -124,19 +127,105 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
         checksum,
         warnings: event.subjective ? ['subjective project inference; not external truth'] : [],
     };
-    return { plan, event_id, key };
+    return { plan, event_id, node_id: node.id };
 };
 
-export async function ingest_project_event(memory: long_memory, project: ProjectWorld, state: project_state, event: project_event): Promise<string> {
+// applyImportPlan adds these to every node's metadata; they are derived from the plan, not part of
+// the event's own semantics, so an exact retry compares the metadata without them.
+const import_metadata_keys = new Set([
+    'connector_id', 'source_type', 'external_id', 'title', 'url', 'version', 'checksum',
+    'timestamp_seconds', 'connector_provenance', 'user_id', 'resolved_entities',
+]);
+
+// Normalizes metadata like SQLite JSON round-trips (Date -> ISO string, undefined keys omitted)
+// without throwing on non-JSON values such as bigint that the in-memory store accepts.
+const normalize_value = (value: unknown): unknown => {
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+    if (value instanceof Number || value instanceof String || value instanceof Boolean) return value.valueOf();
+    if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : normalize_value(item)));
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(
+            Object.entries(value as Record<string, unknown>)
+                .filter(([, entry]) => entry !== undefined)
+                .map(([key, entry]) => [key, normalize_value(entry)]),
+        );
+    }
+    return value;
+};
+
+const event_metadata = (metadata: Record<string, unknown>) => normalize_value(Object.fromEntries(
+    Object.entries(metadata).filter(([key, value]) => value !== undefined && !import_metadata_keys.has(key)),
+));
+
+const planned_signature = (node: planned_node) => hash_canonical({
+    content: node.content.trim(),
+    title: node.title,
+    source_type: node.source_type,
+    external_id: node.external_id,
+    url: node.url,
+    version: node.version,
+    source_id: node.zone === 'exocortex' ? node.grounding_source.id : null,
+    zone: node.zone,
+    facet: node.facet,
+    valid_from: node.valid_from,
+    observed_at: node.observed_at,
+    recorded_at: node.recorded_at,
+    checksum: node.checksum,
+    metadata: event_metadata(node.metadata),
+});
+
+const persisted_signature = (node: HydroNode, facet: planned_node['facet']) => hash_canonical({
+    content: node.content.raw.trim(),
+    title: node.metadata.title ?? null,
+    source_type: node.metadata.source_type ?? null,
+    external_id: node.metadata.external_id ?? null,
+    url: node.metadata.url ?? null,
+    version: node.metadata.version ?? null,
+    source_id: node.world.zone === 'exocortex' ? (node.provenance.source_trace[0]?.source_id ?? null) : null,
+    zone: node.world.zone,
+    facet: node.facets[facet] ? facet : null,
+    valid_from: node.temporal.valid_from,
+    observed_at: node.temporal.observed_at,
+    recorded_at: node.temporal.recorded_at,
+    checksum: node.metadata.checksum ?? null,
+    metadata: event_metadata(node.metadata),
+});
+
+// vector, when given, is memory.embedImportContent(event.text), computed before the call.
+export async function ingest_project_event(memory: long_memory, project: ProjectWorld, state: project_state, event: project_event, vector?: number[] | null): Promise<string> {
+    return (await ingest_project_event_checked(memory, project, state, event, vector)).id;
+}
+
+// Applies an event once. A retry of an event the store already holds is reused as it is; a
+// different event that hashes to the same node id is refused before it can supersede anything.
+export async function ingest_project_event_checked(memory: long_memory, project: ProjectWorld, state: project_state, event: project_event, vector?: number[] | null): Promise<{ id: string; reused: boolean }> {
     const at = event.at ?? Date.now();
-    const built = event_plan(project, state, event, at);
-    const result = await memory.applyImportPlan(built.plan);
-    const explanations = await Promise.all(result.node_ids.map((id) => memory.explain(id)));
-    const imported = explanations.find((item) => item.node?.metadata.project_event_id === built.event_id)?.node;
-    if (!imported) throw new Error(`project event ${built.event_id} did not produce its planned node`);
-    state.record(imported, event, built.event_id);
-    project.updated_at = at;
-    return imported.id;
+    const built = event_plan(project, state, event, at, vector);
+    const planned = built.plan.nodes_to_create[0];
+    const expected = planned_signature(planned);
+    const existing = (await memory.explain(built.node_id)).node;
+    if (existing) {
+        if (persisted_signature(existing, planned.facet) !== expected) {
+            throw new Error(`project event ${built.event_id} conflicts with existing memory ${existing.id}`);
+        }
+        if (existing.state.status === 'active' && existing.temporal.superseded_at === null && !state.nodes.has(existing.id)) {
+            state.record(existing, event, built.event_id, false);
+            project.updated_at = Math.max(project.updated_at, existing.temporal.recorded_at);
+            return { id: existing.id, reused: false };
+        }
+        return { id: existing.id, reused: true };
+    }
+    await memory.applyImportPlan(built.plan);
+    // Look the planned node up by id, not among the nodes this import created.
+    const imported = (await memory.explain(built.node_id)).node;
+    if (imported?.metadata.project_event_id !== built.event_id) throw new Error(`project event ${built.event_id} did not produce its planned node`);
+    if (persisted_signature(imported, planned.facet) !== expected) {
+        throw new Error(`project event ${built.event_id} conflicts with existing memory ${imported.id}`);
+    }
+    const replaced = built.plan.deletion_or_supersession_actions.length > 0;
+    state.record(imported, event, built.event_id, replaced);
+    project.updated_at = Math.max(project.updated_at, at);
+    return { id: imported.id, reused: false };
 }
 
 export function scope_connector_plan(project: ProjectWorld, link: project_source_link, plan: HydrographImportPlan): HydrographImportPlan {
@@ -176,21 +265,60 @@ export function scope_connector_plan(project: ProjectWorld, link: project_source
     };
 }
 
-export async function sync_project_source(memory: long_memory, project: ProjectWorld, state: project_state, link: project_source_link, options: connector_sync_options = {}): Promise<connector_sync_report> {
-    const report = await sync_connector(link.connector, memory, {
-        ...options,
-        default_permission: project_permission(project.project_id),
-        transform_plan: (plan) => scope_connector_plan(project, link, plan),
-    });
-    state.sync_reports.push(report);
-    link.last_synced_at = report.completed_at;
-    project.updated_at = report.completed_at;
-    for (const id of report.node_ids) {
+// What an import of a linked source left in the store: the ids of the nodes its plans created,
+// collected from the store as it applied each plan, and the sync's report, or the error that
+// stopped the import part way, after some plans may already have been applied.
+export type project_source_import =
+    | { ok: true; report: connector_sync_report; node_ids: string[] }
+    | { ok: false; error: unknown; node_ids: string[] };
+
+// Fetches the link's source and maps its changed items, scoped to the project; unless the sync is a
+// dry run, imports them into the store and advances the connector's cursor. It reads only the link
+// and the project's id and worlds, and changes no project state; record_project_sync records the
+// result, whether the import finished or failed.
+export async function import_project_source(memory: long_memory, project: ProjectWorld, link: project_source_link, options: connector_sync_options = {}): Promise<project_source_import> {
+    const node_ids: string[] = [];
+    const store = {
+        applyImportPlan: async (plan: HydrographImportPlan) => {
+            const applied = await memory.applyImportPlan(plan);
+            node_ids.push(...applied.node_ids);
+            return applied;
+        },
+    };
+    try {
+        const report = await sync_connector(link.connector, store, {
+            ...options,
+            default_permission: project_permission(project.project_id),
+            transform_plan: (plan) => scope_connector_plan(project, link, plan),
+        });
+        return { ok: true, report, node_ids };
+    } catch (error) {
+        return { ok: false, error, node_ids };
+    }
+}
+
+// Records an import of link in the project state: the connector nodes it wrote, also when it failed
+// part way, since the store and the connector's cursor keep them; and, when it finished, its report
+// as the connector's latest and the sync time. updated_at takes this call's time, never earlier
+// than the state shows.
+export async function record_project_sync(memory: long_memory, project: ProjectWorld, state: project_state, link: project_source_link, imported: project_source_import): Promise<void> {
+    if (imported.ok) {
+        state.record_sync(imported.report);
+        link.last_synced_at = imported.report.completed_at;
+    }
+    if (imported.ok || imported.node_ids.length) project.updated_at = Math.max(project.updated_at, Date.now());
+    for (const id of imported.node_ids) {
         const node = (await memory.explain(id)).node;
         if (!node) continue;
         state.nodes.set(id, { node_id: id, event_id: String(node.metadata.external_id ?? id), kind: 'connector', topic: String(node.metadata.title ?? node.content.summary), text: node.content.raw, status: node.state.status, at: node.temporal.recorded_at });
         const role = (node.metadata.analysis as Record<string, unknown> | undefined)?.role;
         if (role === 'source' || node.facets.procedural) state.code_nodes.add(id);
     }
-    return report;
+}
+
+export async function sync_project_source(memory: long_memory, project: ProjectWorld, state: project_state, link: project_source_link, options: connector_sync_options = {}): Promise<connector_sync_report> {
+    const imported = await import_project_source(memory, project, link, options);
+    await record_project_sync(memory, project, state, link, imported);
+    if (!imported.ok) throw imported.error;
+    return imported.report;
 }

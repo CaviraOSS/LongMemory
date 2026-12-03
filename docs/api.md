@@ -48,8 +48,8 @@ Successful responses use one envelope:
 
 ```json
 {
-  "data": {},
-  "meta": { "duration_ms": 1.42 }
+    "data": {},
+    "meta": { "duration_ms": 1.42 }
 }
 ```
 
@@ -57,11 +57,11 @@ Every response also includes a `Server-Timing` header. Errors do not expose stac
 
 ```json
 {
-  "error": {
-    "code": "validation_error",
-    "message": "mode is required"
-  },
-  "meta": { "duration_ms": 0.18 }
+    "error": {
+        "code": "validation_error",
+        "message": "mode is required"
+    },
+    "meta": { "duration_ms": 0.18 }
 }
 ```
 
@@ -95,11 +95,11 @@ Content-Type: application/json
 
 ```json
 {
-  "user_id": "u1",
-  "text": "I prefer tea",
-  "at": 1767225600000,
-  "world": "personal",
-  "tags": ["preference"]
+    "user_id": "u1",
+    "text": "I prefer tea",
+    "at": 1767225600000,
+    "world": "personal",
+    "tags": ["preference"]
 }
 ```
 
@@ -118,10 +118,10 @@ Strict recall:
 
 ```json
 {
-  "text": "what do I prefer",
-  "mode": "strict",
-  "now": 1775001600000,
-  "k": 5
+    "text": "what do I prefer",
+    "mode": "strict",
+    "now": 1775001600000,
+    "k": 5
 }
 ```
 
@@ -129,10 +129,41 @@ Historical recall uses the same endpoint:
 
 ```json
 {
-  "text": "what did I prefer",
-  "mode": "historical",
-  "now": 1775001600000,
-  "valid_time": 1767225600001
+    "text": "what did I prefer",
+    "mode": "historical",
+    "now": 1775001600000,
+    "valid_time": 1767225600001
+}
+```
+
+Without a `permission_context`, recall reads public memories and the default
+project: the configured project (`LONGMEMORY_PROJECT_ID`), or else the name of
+the server process's working directory. That is the project a
+`longmemory_ingest` without `project_id` writes to, so the API finds what agents
+store. A `permission_context` replaces this default: recall then reads only the
+projects, teams, users and sources it names.
+
+## Project context
+
+```http
+POST /v1/project/context
+Content-Type: application/json
+Authorization: Bearer $LONGMEMORY_API_KEY
+```
+
+Returns the same bounded `longmemory.project-context.v1` coding brief as
+`longmemory project context`. The requested project must already exist; the
+route is read-only and never creates a project hierarchy. The API key fixes the
+server identity used for governed asset access, so callers cannot impersonate a
+different user through request fields.
+
+```json
+{
+    "task": "review the release",
+    "project_id": "current",
+    "agent": "opencode",
+    "framework": "opencode",
+    "token_budget": 2048
 }
 ```
 
@@ -161,6 +192,8 @@ GET /v1/timeline?valid_time=1767225600001&world_id=world%3Apersonal
 
 Supported query parameters are `text`, `now`, `valid_time`, `recorded_time`, `world_id`, and `entity_names`. Entity names may be repeated or comma-separated.
 
+Without any `permission_*` parameter, the timeline reads public memories and the default project, as recall does. Naming any `permission_*` parameter replaces that default.
+
 ## Stats
 
 ```http
@@ -168,11 +201,3 @@ GET /v1/stats
 ```
 
 Returns store type and counts for nodes, edges, worlds, entities, grounded facts, and working memory, plus cold-log and consolidation status.
-
-## Benchmark
-
-```bash
-pnpm bench -- --only=api-server
-```
-
-The `api-server` suite runs direct and loopback HTTP strict recall against the same engine and reports core p95, HTTP p95, and p95 HTTP transport overhead.
