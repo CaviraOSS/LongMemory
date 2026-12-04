@@ -56,6 +56,9 @@ the end of this file for historical context.
 
 ### Fixes
 
+- The dashboard Memories list requests a single filtered timeline page from the
+  API instead of downloading the full timeline for every page.
+
 - In control mode (`LONGMEMORY_CONTROL_DB`), the project state an MCP write
   builds for a personal or team space is kept for later MCP requests into
   that space, so a `longmemory_ingest` without `project_id` no longer replays

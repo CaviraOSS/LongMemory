@@ -138,6 +138,7 @@ export type world_list_params = {
 };
 
 export type timeline_params = {
+    project_id?: string;
     text?: string;
     now?: number;
     valid_time?: number;
@@ -528,6 +529,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                 valid_time: params.valid_time,
                 recorded_time: params.recorded_time,
                 world_id: params.world_id,
+                project_id: params.project_id,
                 entity_names: params.entity_names,
                 permission_context: params.permission_context,
             }, { ...deps(), supersedes_edges: engine.graph.edge_list() });

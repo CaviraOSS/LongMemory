@@ -218,6 +218,63 @@ test('space all merges and tags every accessible space', async () => {
     await f.close();
 });
 
+test('timeline pages filter before slicing and preserve the unpaginated response', async () => {
+    const f = await control_fixture();
+    try {
+        for (const [index, project_id, space] of [
+            [1, 'release', 'personal'],
+            [2, 'another-project', 'personal'],
+            [3, 'release', 'personal'],
+            [4, 'release', 'team:core'],
+        ] as const) {
+            const stored = await post(f.base, '/v1/ingest', {
+                text: `Timeline pagination example ${index}`,
+                at: 1_767_225_600_000 + index,
+                space,
+                metadata: { project_id },
+            }, f.tokens.alice);
+            assert.equal(stored.status, 201);
+        }
+
+        for (const [scope, total] of [['personal', 2], ['all', 3]] as const) {
+            const path = `/v1/timeline?space=${scope}&project_id=release`;
+            const full = await get(f.base, path, f.tokens.alice);
+            assert.equal(full.status, 200);
+            assert.ok(full.body.data.trace);
+            assert.equal(full.body.data.page, undefined);
+            const expected = full.body.data.timeline.entries;
+            assert.equal(expected.length, total);
+            assert.ok(expected.every((entry: { node: { metadata: { project_id: string } } }) =>
+                entry.node.metadata.project_id === 'release'));
+
+            const second = await get(f.base, `${path}&limit=1&offset=1`, f.tokens.alice);
+            assert.equal(second.status, 200);
+            assert.deepEqual(second.body.data.timeline, { entries: expected.slice(1, 2) });
+            assert.deepEqual(second.body.data.page, { limit: 1, offset: 1, total });
+            assert.equal(second.body.data.trace, undefined);
+
+            const empty = await get(f.base, `${path}&limit=1&offset=${total}`, f.tokens.alice);
+            assert.deepEqual(empty.body.data.timeline.entries, []);
+            assert.equal(empty.body.data.page.total, total);
+
+            const sector = Object.entries(expected[1].node.facets).find(([, value]) => value !== null)?.[0] ?? 'semantic';
+            const matching = expected.filter((entry: { node: { facets: Record<string, unknown> } }) =>
+                (Object.entries(entry.node.facets).find(([, value]) => value !== null)?.[0] ?? 'semantic') === sector);
+            const filtered = await get(f.base, `${path}&limit=1&sector=${sector}`, f.tokens.alice);
+            assert.deepEqual(filtered.body.data.timeline.entries, matching.slice(0, 1));
+            assert.equal(filtered.body.data.page.total, matching.length);
+        }
+
+        for (const invalid of ['limit=-1', 'offset=2', 'limit=1&offset=1.5', 'limit=9007199254740992']) {
+            const result = await get(f.base, `/v1/timeline?${invalid}`, f.tokens.alice);
+            assert.equal(result.status, 400, invalid);
+            assert.equal(result.body.error.code, 'validation_error');
+        }
+    } finally {
+        await f.close();
+    }
+});
+
 test('legacy mode keeps the API key check', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'longmemory-legacy-mode-'));
     const app = create_long_memory_app({
