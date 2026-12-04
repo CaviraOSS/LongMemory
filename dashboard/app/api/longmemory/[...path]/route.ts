@@ -127,8 +127,21 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
         const limit = Number(req.nextUrl.searchParams.get('l') ?? 100)
         const offset = Number(req.nextUrl.searchParams.get('u') ?? 0)
         const sector = req.nextUrl.searchParams.get('sector')
-        let items = (await historical(projectId)).map((entry: json) => legacyMemory(entry.node))
-        if (sector && sector !== 'all') items = items.filter((item: json) => item.primary_sector === sector)
+        if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(offset) || offset < 0) {
+            return NextResponse.json({ error: 'validation_error', message: 'l and u must be non-negative safe integers' }, { status: 400 })
+        }
+        const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+        if (projectId) params.set('project_id', projectId)
+        if (sector && sector !== 'all') params.set('sector', sector)
+        const recalled = await call(`/v1/timeline?${params}`)
+        const entries: json[] = recalled.timeline?.entries ?? []
+        if (recalled.page) {
+            return NextResponse.json({ items: entries.map((entry) => legacyMemory(entry.node)), total: recalled.page.total })
+        }
+
+        // A separately deployed backend may still return the unpaginated timeline.
+        const items = entries.map((entry) => legacyMemory(entry.node)).filter((item) =>
+            (!projectId || item.project_id === projectId) && (!sector || sector === 'all' || item.primary_sector === sector))
         return NextResponse.json({ items: items.slice(offset, offset + limit), total: items.length })
     }
 

@@ -190,7 +190,15 @@ These routes return the public world or entity object and return a clean `404` w
 GET /v1/timeline?valid_time=1767225600001&world_id=world%3Apersonal
 ```
 
-Supported query parameters are `text`, `now`, `valid_time`, `recorded_time`, `world_id`, and `entity_names`. Entity names may be repeated or comma-separated.
+Supported query parameters are `text`, `now`, `valid_time`, `recorded_time`, `world_id`, and `entity_names`. Entity names may be repeated or comma-separated. Use `project_id` to narrow the visible results to memories with that project ID.
+
+Pass `limit` to request only a page of timeline entries. `offset` defaults to zero and is applied after filtering. Both are non-negative integers. With `limit`, you can also filter by the primary memory facet using `sector`:
+
+```http
+GET /v1/timeline?project_id=release&sector=semantic&limit=25&offset=50
+```
+
+The paginated response contains `timeline.entries` and `page: { limit, offset, total }`, where `total` counts all matching entries. Omit `limit` for the complete timeline, temporal views, supersession chains, and trace.
 
 Without any `permission_*` parameter, the timeline reads public memories and the default project, as recall does. Naming any `permission_*` parameter replaces that default.
 

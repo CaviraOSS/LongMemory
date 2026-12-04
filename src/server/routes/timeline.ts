@@ -28,6 +28,30 @@ const time = (query: URLSearchParams, key: string) => {
     return value;
 };
 
+const page_integer = (query: URLSearchParams, key: string) => {
+    const raw = query.get(key);
+    if (raw === null) return undefined;
+    const value = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value)) {
+        throw new api_error(400, 'validation_error', `${key} must be a non-negative safe integer`);
+    }
+    return value;
+};
+
+const entry_page = (entries: TimelineEntry[], limit: number, offset: number, sector?: string) => {
+    const matching = sector === undefined ? entries : entries.filter(({ node }) => {
+        const primary = Object.entries(node.facets).find(([, value]) => value !== null)?.[0] ?? 'semantic';
+        return primary === sector;
+    });
+    return {
+        timeline: { entries: matching.slice(offset, offset + limit) },
+        page: { limit, offset, total: matching.length },
+    };
+};
+
+const merge_entries = (entries: TimelineEntry[]) =>
+    [...new Map(entries.map((entry) => [entry.id, entry])).values()].sort((a, b) => b.recorded_at - a.recorded_at || a.id.localeCompare(b.id));
+
 const unique_nodes = (groups: Array<Array<{ id: string }>>) => {
     const seen = new Map<string, { id: string }>();
     for (const group of groups) for (const node of group) seen.set(node.id, node);
@@ -35,7 +59,7 @@ const unique_nodes = (groups: Array<Array<{ id: string }>>) => {
 };
 
 const merge_timelines = (entries: TimelineEntry[], timelines: Timeline[]): Timeline => ({
-    entries: [...new Map(entries.map((entry) => [entry.id, entry])).values()].sort((a, b) => b.recorded_at - a.recorded_at || a.id.localeCompare(b.id)),
+    entries: merge_entries(entries),
     chains: timelines.flatMap((timeline) => timeline.chains),
     world_truth_at_time: unique_nodes(timelines.map((timeline) => timeline.world_truth_at_time)) as Timeline['world_truth_at_time'],
     agent_belief_at_time: unique_nodes(timelines.map((timeline) => timeline.agent_belief_at_time)) as Timeline['agent_belief_at_time'],
@@ -71,12 +95,19 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
             allow_private: permission_context.allow_private === true && personal ? true : undefined,
         };
     };
+    const limit = page_integer(query, 'limit');
+    const offset = page_integer(query, 'offset') ?? 0;
+    const sector = query.get('sector') || undefined;
+    if (limit === undefined && (query.has('offset') || sector !== undefined)) {
+        throw new api_error(400, 'validation_error', 'offset and sector require limit');
+    }
     const input: timeline_params = {
         text: query.get('text') ?? undefined,
         now: time(query, 'now'),
         valid_time: time(query, 'valid_time'),
         recorded_time: time(query, 'recorded_time'),
         world_id: query.get('world_id') ?? undefined,
+        project_id: query.get('project_id') || undefined,
         entity_names: names.length ? names : undefined,
     };
     const requested = query.get('space') ?? header_space ?? undefined;
@@ -88,11 +119,16 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
             const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space.id === 'personal') });
             results.push({ space, result });
         }
+        const entries = results.flatMap(({ result }) => result.timeline.entries);
+        const spaces = results.map(({ space }) => ({ space: space.id, space_label: space.label }));
+        if (limit !== undefined) {
+            return { data: { ...entry_page(merge_entries(entries), limit, offset, sector), space: 'all', spaces } };
+        }
         return {
             data: {
                 space: 'all',
-                spaces: results.map(({ space }) => ({ space: space.id, space_label: space.label })),
-                timeline: merge_timelines(results.flatMap(({ result }) => result.timeline.entries), results.map(({ result }) => result.timeline)),
+                spaces,
+                timeline: merge_timelines(entries, results.map(({ result }) => result.timeline)),
                 trace: {
                     query: input.text ?? '',
                     now: input.now ?? Date.now(),
@@ -109,5 +145,6 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
 
     const space = scopes[0];
     const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space.id === 'personal') });
-    return { data: { ...result, space: space.id, space_label: space.label } };
+    const data = limit === undefined ? result : entry_page(result.timeline.entries, limit, offset, sector);
+    return { data: { ...data, space: space.id, space_label: space.label } };
 };
