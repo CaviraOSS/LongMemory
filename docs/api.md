@@ -198,7 +198,9 @@ Pass `limit` to request only a page of timeline entries. `offset` defaults to ze
 GET /v1/timeline?project_id=release&sector=semantic&limit=25&offset=50
 ```
 
-The paginated response contains `timeline.entries` and `page: { limit, offset, total }`, where `total` counts all matching entries. Omit `limit` for the complete timeline, temporal views, supersession chains, and trace.
+The paginated response contains `timeline.entries` and `page: { limit, offset, total }`, where `total` counts all matching entries. Use `order=reverse` to reverse the normal timeline order or `order=salience` to put higher-salience entries first. If you omit pagination and the summary view, the API returns the complete timeline, temporal views, supersession chains, and trace.
+
+Use `view=summary` to return only `summary: { total, recent, average_salience, sectors }` and space information. `recent` counts entries observed in the trailing 24 hours relative to `now`. The `sectors` array groups entries by recorded UTC hour and primary memory facet. The same project and visibility constraints apply to summaries and pages.
 
 Without any `permission_*` parameter, the timeline reads public memories and the default project, as recall does. Naming any `permission_*` parameter replaces that default.
 

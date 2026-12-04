@@ -56,8 +56,9 @@ the end of this file for historical context.
 
 ### Fixes
 
-- The dashboard Memories list requests a single filtered timeline page from the
-  API instead of downloading the full timeline for every page.
+- The dashboard retrieves filtered pages for Memories, activity, and top
+  memories, and retrieves compact summaries for statistics and the sector
+  timeline instead of downloading complete timeline responses.
 
 - In control mode (`LONGMEMORY_CONTROL_DB`), the project state an MCP write
   builds for a personal or team space is kept for later MCP requests into

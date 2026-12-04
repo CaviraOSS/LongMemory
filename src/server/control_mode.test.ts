@@ -263,9 +263,33 @@ test('timeline pages filter before slicing and preserve the unpaginated response
             const filtered = await get(f.base, `${path}&limit=1&sector=${sector}`, f.tokens.alice);
             assert.deepEqual(filtered.body.data.timeline.entries, matching.slice(0, 1));
             assert.equal(filtered.body.data.page.total, matching.length);
+
+            const reversed = await get(f.base, `${path}&limit=1&order=reverse`, f.tokens.alice);
+            assert.equal(reversed.status, 200);
+            assert.deepEqual(reversed.body.data.timeline.entries, expected.slice(-1));
+
+            const salient = await get(f.base, `${path}&limit=1&order=salience`, f.tokens.alice);
+            assert.equal(salient.status, 200);
+            const by_salience = [...expected].sort((a, b) => b.node.state.salience - a.node.state.salience);
+            assert.deepEqual(salient.body.data.timeline.entries, by_salience.slice(0, 1));
+
+            const summarized = await get(f.base, `${path}&view=summary&now=1767225600010`, f.tokens.alice);
+            assert.equal(summarized.status, 200);
+            assert.equal(summarized.body.data.timeline, undefined);
+            assert.equal(summarized.body.data.trace, undefined);
+            const { summary } = summarized.body.data;
+            assert.equal(summary.total, total);
+            assert.equal(summary.recent, total);
+            assert.equal(summary.average_salience,
+                expected.reduce((sum: number, entry: { node: { state: { salience: number } } }) =>
+                    sum + entry.node.state.salience, 0) / total);
+            assert.equal(summary.sectors.reduce((sum: number, group: { count: number }) => sum + group.count, 0), total);
         }
 
-        for (const invalid of ['limit=-1', 'offset=2', 'limit=1&offset=1.5', 'limit=9007199254740992']) {
+        for (const invalid of [
+            'limit=-1', 'offset=2', 'limit=1&offset=1.5', 'limit=9007199254740992',
+            'limit=1&order=unknown', 'order=reverse', 'view=unknown', 'view=summary&limit=1',
+        ]) {
             const result = await get(f.base, `/v1/timeline?${invalid}`, f.tokens.alice);
             assert.equal(result.status, 400, invalid);
             assert.equal(result.body.error.code, 'validation_error');
