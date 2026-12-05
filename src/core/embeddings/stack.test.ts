@@ -51,3 +51,21 @@ test('a listed synthetic fallback still answers during an outage and says so', a
     assert.equal(vector.length, 8);
     assert.match(messages.join('\n'), /embedding fallback selected synthetic/);
 });
+
+test('the assetfeed provider batches at 64 inputs, sets input_type and restores order', async () => {
+    const calls: any[] = [];
+    const fetcher: typeof fetch = async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        calls.push(body);
+        const data = body.input.map((_: string, index: number) => ({ index, embedding: [index + 1, 0, 0, 0] })).reverse();
+        return new Response(JSON.stringify({ data }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const config = load_embedding_environment({ LONGMEMORY_EMBEDDING_PROVIDER: 'assetfeed', ASSETFEED_API_KEY: 'k', LONGMEMORY_EMBEDDING_DIMENSION: '4', LONGMEMORY_EMBEDDING_FALLBACK: 'none' })!;
+    const stack = create_embedding_stack(config, { fetch: fetcher, sleep: async () => {} });
+    const vectors = await stack.embed_many!(Array.from({ length: 65 }, (_, i) => `t${i}`), { purpose: 'query' });
+    assert.equal(vectors.length, 65);
+    assert.deepEqual(calls.map((call) => call.input.length), [64, 1]);
+    assert.equal(calls[0].input_type, 'query');
+    assert.equal(calls[0].dimensions, 256);
+    assert.ok(vectors[1][0] > 0 && vectors[1][1] === 0, 'second input keeps its own vector');
+});

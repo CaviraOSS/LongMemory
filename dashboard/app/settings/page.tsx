@@ -79,7 +79,7 @@ export default function SettingsPage() {
 
     const provider = runtime.features?.embedding_provider ?? "deterministic"
     const settings: Setting[] = [
-        { key: "LONGMEMORY_EMBEDDING_PROVIDER", label: "Embedding provider", value: provider, description: "OpenAI-compatible, Gemini, AWS Bedrock, Ollama, local HTTP, Siray, or synthetic." },
+        { key: "LONGMEMORY_EMBEDDING_PROVIDER", label: "Embedding provider", value: provider, description: "OpenAI-compatible, Gemini, AWS Bedrock, Ollama, local HTTP, Siray, AssetFeed, or synthetic." },
         { key: "LONGMEMORY_EMBEDDING_TIER", label: "Embedding tier", value: environment.LONGMEMORY_EMBEDDING_TIER || "configured in backend", description: "fast/hybrid stay local; smart blends local and semantic; deep uses semantic vectors." },
         { key: "LONGMEMORY_EMBEDDING_FALLBACK", label: "Provider fallback", value: environment.LONGMEMORY_EMBEDDING_FALLBACK || "synthetic", description: "Ordered provider chain. Synthetic remains the final local fallback." },
         { key: "LONGMEMORY_MAX_PAYLOAD_SIZE", label: "Maximum payload", value: bytes(runtime.limits?.max_payload_size), description: "Largest accepted JSON request body." },
