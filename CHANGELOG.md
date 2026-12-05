@@ -20,6 +20,16 @@ the end of this file for historical context.
 
 ## [Unreleased]
 
+### Recall response size
+
+- MCP recall supports optional `k` (1–1000) to cap candidate hits and
+  `verbose: true` for full records and complete diagnostic traces without raw
+  vectors, preserving the compact default response shape.
+- CLI recall supports `--brief` for concise JSON and `--full` for its existing
+  detailed structure. CLI recall omits vectors by default unless
+  `--include-vectors` is passed.
+- CLI hits include observation dates; CLI and MCP share vector stripping helpers.
+
 ### Python SDK and package registry migration
 
 - Added `packages/longmemory-py`, a zero-runtime-dependency Python HTTP client

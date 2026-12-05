@@ -80,6 +80,33 @@ versions, bindings, or archive versions. CodeGraph is read-only and provides
 symbol search, callers, callees, and reverse impact paths from persisted source
 snapshots.
 
+### Recall output
+
+`longmemory_recall` defaults to a budgeted context packet and compact hit ids
+and scores without raw embedding vectors. Pass `k` (1–1000) to cap candidate
+hits and `token_budget` to bound context text.
+
+```json
+{
+  "project_id": "my-project",
+  "query": "release checklist",
+  "mode": "strict",
+  "k": 5,
+  "token_budget": 300
+}
+```
+
+Clients that need full memory records and complete diagnostic traces without raw
+embedding vectors can pass `verbose: true` (in multi-space `space: "all"` calls,
+per-space traces are included under `traces`). Pass `include_vectors: true` to
+include full records with raw embedding vectors.
+
+In `historical` mode, compact output bounds timeline entries by `k` (when
+provided) and `token_budget`; `verbose: true` returns the complete timeline
+alongside the same top-level `items` and `context` fields. When `space: "all"`
+is used, `k` caps merged hits across spaces (except `historical` mode with
+`verbose: true`, which preserves the complete timeline).
+
 Asset catalog calls discover governed Chat Memory, Skill, LLM-Wiki, and
 CodeGraph records or assemble a target-specific loadout. Asset management is a
 write tool, requires owner or explicit `manage` ACL, and is blocked by MCP
