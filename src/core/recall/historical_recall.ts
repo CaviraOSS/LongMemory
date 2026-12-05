@@ -34,6 +34,7 @@ export type HistoricalQuery = {
 
     recorded_time?: number;
     world_id?: string;
+    project_id?: string;
     entity_names?: string[];
     permission_context?: GateContext['permission_context'];
 };
@@ -80,6 +81,7 @@ export function historical_recall(query: HistoricalQuery, deps: HistoricalDeps):
     // Keep only candidates relevant to the query subject.
     const relevant = retrieved.filter((node) =>
         can_access_node(node, { now: query.now, permission_context: query.permission_context }).allowed &&
+        (query.project_id === undefined || node.metadata.project_id === query.project_id) &&
         is_subject_relevant(node, relevance));
 
     // Steps 5-7: build the timeline and the three temporal views.
