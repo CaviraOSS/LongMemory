@@ -62,16 +62,22 @@ const legacyMemory = (node: json, score?: number) => ({
     score: score ?? null,
 })
 
-async function historical(projectId?: string | null) {
-    const recalled = await call('/v1/timeline')
-    const entries = recalled.timeline?.entries ?? []
-    return projectId ? entries.filter((entry: json) => entry.node?.metadata?.project_id === projectId) : entries
+async function historical(projectId?: string | null, params = new URLSearchParams()) {
+    if (projectId) params.set('project_id', projectId)
+    return call(`/v1/timeline?${params}`)
+}
+
+function visibleEntries(recalled: json, projectId?: string | null): json[] {
+    const entries: json[] = recalled.timeline?.entries ?? []
+    // Older servers return the complete timeline and ignore the project parameter.
+    return projectId ? entries.filter((entry) => entry.node?.metadata?.project_id === projectId) : entries
 }
 
 const sectorTimeline = (entries: json[]) => {
     const groups = new Map<string, { hour: string; sort_key: string; primary_sector: string; count: number }>()
     for (const entry of entries) {
         const date = new Date(entry.node?.temporal?.recorded_at ?? Date.now())
+        if (!Number.isFinite(date.getTime())) continue
         const sortKey = date.toISOString().slice(0, 13)
         const sector = primaryFacet(entry.node)
         const key = `${sortKey}:${sector}`
@@ -97,26 +103,42 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
     }
 
     if (req.method === 'GET' && path === 'dashboard/stats') {
-        const [stats, entries] = await Promise.all([call('/v1/stats'), historical(projectId)])
-        const memories = entries.map((entry: json) => legacyMemory(entry.node))
-        const average = memories.length ? memories.reduce((sum: number, item: json) => sum + item.salience, 0) / memories.length : 0
-        return NextResponse.json({ totalMemories: projectId ? memories.length : stats.nodes, recentMemories: memories.filter((item: json) => item.created_at > Date.now() - 86400000).length, avgSalience: average, requests: { total: 0, errors: 0, errorRate: '0.0' }, qps: { peak: 0, average: 0, cacheHitRate: 0 }, config: { cacheSegments: 0, maxActive: stats.working_memory ?? 0 }, hydrograph: stats })
+        const [stats, recalled] = await Promise.all([call('/v1/stats'), historical(projectId, new URLSearchParams({ view: 'summary' }))])
+        let summary = recalled.summary
+        if (!summary) {
+            const memories = visibleEntries(recalled, projectId).map((entry) => legacyMemory(entry.node))
+            summary = {
+                total: memories.length,
+                recent: memories.filter((item) => item.created_at > Date.now() - 86400000).length,
+                average_salience: memories.length ? memories.reduce((sum, item) => sum + item.salience, 0) / memories.length : 0,
+            }
+        }
+        return NextResponse.json({ totalMemories: projectId ? summary.total : stats.nodes, recentMemories: summary.recent, avgSalience: summary.average_salience, requests: { total: 0, errors: 0, errorRate: '0.0' }, qps: { peak: 0, average: 0, cacheHitRate: 0 }, config: { cacheSegments: 0, maxActive: stats.working_memory ?? 0 }, hydrograph: stats })
     }
 
     if (req.method === 'GET' && path === 'dashboard/activity') {
         const limit = Number(req.nextUrl.searchParams.get('limit') ?? 20)
-        const entries = (await historical(projectId)).slice(-limit).reverse()
-        return NextResponse.json({ activities: entries.map((entry: json) => ({ id: entry.node.id, timestamp: entry.node.temporal.recorded_at, type: entry.node.metadata?.project_event_kind ?? 'memory', content: entry.node.content?.raw ?? entry.node.content?.summary ?? '', sector: primaryFacet(entry.node), salience: entry.node.state.salience, memory_id: entry.node.id })) })
+        if (!Number.isSafeInteger(limit) || limit < 0) {
+            return NextResponse.json({ error: 'validation_error', message: 'limit must be a non-negative safe integer' }, { status: 400 })
+        }
+        const recalled = await historical(projectId, new URLSearchParams({ limit: String(limit), order: 'reverse' }))
+        const entries = recalled.page ? visibleEntries(recalled) : visibleEntries(recalled, projectId).reverse().slice(0, limit)
+        return NextResponse.json({ activities: entries.map((entry) => ({ id: entry.node.id, timestamp: entry.node.temporal.recorded_at, type: entry.node.metadata?.project_event_kind ?? 'memory', content: entry.node.content?.raw ?? entry.node.content?.summary ?? '', sector: primaryFacet(entry.node), salience: entry.node.state.salience, memory_id: entry.node.id })) })
     }
 
     if (req.method === 'GET' && path === 'dashboard/sectors/timeline') {
-        return NextResponse.json({ timeline: sectorTimeline(await historical(projectId)) })
+        const recalled = await historical(projectId, new URLSearchParams({ view: 'summary' }))
+        return NextResponse.json({ timeline: recalled.summary?.sectors ?? sectorTimeline(visibleEntries(recalled, projectId)) })
     }
 
     if (req.method === 'GET' && path === 'dashboard/top-memories') {
         const limit = Number(req.nextUrl.searchParams.get('limit') ?? 10)
-        const items = (await historical(projectId)).map((entry: json) => legacyMemory(entry.node)).sort((left: json, right: json) => right.salience - left.salience).slice(0, limit)
-        return NextResponse.json({ items })
+        if (!Number.isSafeInteger(limit) || limit < 0) {
+            return NextResponse.json({ error: 'validation_error', message: 'limit must be a non-negative safe integer' }, { status: 400 })
+        }
+        const recalled = await historical(projectId, new URLSearchParams({ limit: String(limit), order: 'salience' }))
+        const items = visibleEntries(recalled, recalled.page ? undefined : projectId).map((entry) => legacyMemory(entry.node))
+        return NextResponse.json({ items: recalled.page ? items : items.sort((left, right) => right.salience - left.salience).slice(0, limit) })
     }
 
     if (req.method === 'GET' && path === 'dashboard/maintenance') {
@@ -127,8 +149,20 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
         const limit = Number(req.nextUrl.searchParams.get('l') ?? 100)
         const offset = Number(req.nextUrl.searchParams.get('u') ?? 0)
         const sector = req.nextUrl.searchParams.get('sector')
-        let items = (await historical(projectId)).map((entry: json) => legacyMemory(entry.node))
-        if (sector && sector !== 'all') items = items.filter((item: json) => item.primary_sector === sector)
+        if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(offset) || offset < 0) {
+            return NextResponse.json({ error: 'validation_error', message: 'l and u must be non-negative safe integers' }, { status: 400 })
+        }
+        const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+        if (sector && sector !== 'all') params.set('sector', sector)
+        const recalled = await historical(projectId, params)
+        const entries: json[] = recalled.timeline?.entries ?? []
+        if (recalled.page) {
+            return NextResponse.json({ items: entries.map((entry) => legacyMemory(entry.node)), total: recalled.page.total })
+        }
+
+        // A separately deployed backend may still return the unpaginated timeline.
+        const items = entries.map((entry) => legacyMemory(entry.node)).filter((item) =>
+            (!projectId || item.project_id === projectId) && (!sector || sector === 'all' || item.primary_sector === sector))
         return NextResponse.json({ items: items.slice(offset, offset + limit), total: items.length })
     }
 
