@@ -113,6 +113,11 @@ const shape_historical = (result: HistoricalRecallResult, budget: number, full_r
 const shape_recall = (result: recall_result, budget: number, full_records: boolean) =>
     'timeline' in result ? shape_historical(result, budget, full_records) : shape_ranked(result, full_records);
 
+// The tool schema has no k, and a missing k is not a default: strict keeps every admitted
+// node and associative scores the whole graph before this reply is shaped. token_budget only
+// trims context.text. Cap the engine at a few notes per budget so the work stays bounded.
+export const recall_k = (token_budget: number): number => Math.min(32, Math.max(8, Math.ceil(token_budget / 64)));
+
 // An all-spaces entry: the space's reply body, with the fields a ranked body lacks defaulted.
 const recall_entry = (space: { id: string; label: string }, body: ReturnType<typeof shape_recall>) => ({
     ...empty_recall(256),
@@ -149,6 +154,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
                         text: input.query,
                         mode: input.mode,
                         token_budget: scoped_budget,
+                        k: recall_k(scoped_budget),
                         world_id,
                         permission_context: recall_permission(child.access, input.user_id, project_id),
                     });
@@ -180,6 +186,7 @@ export function register_recall_tool(server: mcp_server_sdk, runtime: mcp_runtim
             text: input.query,
             mode: input.mode,
             token_budget: budget,
+            k: recall_k(budget),
             world_id,
             permission_context: recall_permission(child.access, input.user_id, project_id),
         });
