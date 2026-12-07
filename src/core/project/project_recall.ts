@@ -19,6 +19,7 @@ import type { HydroNode } from '../types/hydro_node.js';
 import { code_fact_from_node, rank_code_facts, type project_code_fact } from './project_code_index.js';
 import type { ProjectWorld } from './project_world.js';
 import type { project_state } from './project_state.js';
+import { count_tokens } from '../recall/context_builder.js';
 
 export type project_recall_mode = 'project_strict' | 'project_historical' | 'project_associative' | 'project_code' | 'project_planning' | 'project_debugging';
 
@@ -123,9 +124,15 @@ const current_ref_for = (state: project_state, node: HydroNode): string | null =
 export async function collect_project_contradictions(memory: long_memory, state: project_state): Promise<project_contradiction_warning[]> {
     const explanations = await Promise.all([...state.nodes.keys()].map((id) => memory.explain(id)));
     const nodes = new Map(explanations.flatMap((item) => item.node ? [[item.node.id, item.node] as const] : []));
+    const dismissed = new Set([...nodes.values()].flatMap((node) => typeof node.metadata.dismissed_conflict_id === 'string' ? [node.metadata.dismissed_conflict_id] : []));
     const edges = new Map<string, HydroEdge>();
     for (const item of explanations) for (const edge of [...item.incoming_edges, ...item.outgoing_edges]) if (edge.type === 'contradicts') edges.set(edge.id, edge);
-    return [...edges.values()].map((edge) => ({
+    return [...edges.values()].filter((edge) => {
+        const a = nodes.get(edge.from);
+        const b = nodes.get(edge.to);
+        return !dismissed.has(edge.id) && a && b && a.state.status !== 'superseded' && b.state.status !== 'superseded'
+            && a.temporal.superseded_at === null && b.temporal.superseded_at === null;
+    }).map((edge) => ({
         edge_id: edge.id,
         memory_a: edge.from,
         memory_b: edge.to,
@@ -167,7 +174,16 @@ export async function recall_project_memory(memory: long_memory, project: Projec
     const code_facts = mode === 'project_code' || mode === 'project_debugging'
         ? rank_code_facts(memories.filter((item) => item.node.facets.procedural !== null || item.node.metadata.project_event_kind === 'code_fact').map((item) => code_fact_from_node(item.node, current_ref_for(state, item.node))))
         : [];
-    const contradictions = await collect_project_contradictions(memory, state);
+    const all_contradictions = await collect_project_contradictions(memory, state);
+    const contradictions: project_contradiction_warning[] = [];
+    let conflict_tokens = 0;
+    for (const conflict of all_contradictions) {
+        const compact = { ...conflict, text_a: null, text_b: null };
+        const cost = count_tokens(JSON.stringify(compact));
+        if (conflict_tokens + cost > (query.token_budget ?? 2048)) break;
+        contradictions.push(compact);
+        conflict_tokens += cost;
+    }
     return {
         project_id: project.project_id,
         mode,
@@ -182,7 +198,8 @@ export async function recall_project_memory(memory: long_memory, project: Projec
             scoped_candidates: raw_nodes.length,
             returned: memories.length,
             stale_code_facts: code_facts.filter((item) => item.stale).length,
-            contradiction_count: contradictions.length,
+            contradiction_count: all_contradictions.length,
+            contradictions_returned: contradictions.length,
         },
     };
 }

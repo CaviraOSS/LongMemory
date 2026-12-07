@@ -883,3 +883,76 @@ test('malformed skill and asset input rejects with the write\'s validation error
     await assert.rejects(asset as Promise<unknown>, /^Error: asset type must be one of chat_memory, skill, llm_wiki, code_graph$/);
     await memory.close();
 });
+
+test('session turns about the same subject remain separate without contradictions', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'p', name: 'P' });
+    await manager.createProject({ tenant_id: 'default', project_id: 'p', name: 'P' });
+    const first = await manager.ingestProjectEvent('p', { kind: 'session_turn', topic: 'database', text: 'The database is PostgreSQL.', at: 1000 });
+    const second = await manager.ingestProjectEvent('p', { kind: 'session_turn', topic: 'database', text: 'The database is MySQL.', at: 2000 });
+    assert.equal((await memory.explain(first)).node?.state.status, 'active');
+    assert.equal((await memory.explain(second)).incoming_edges.filter((edge) => edge.type === 'contradicts').length, 0);
+    assert.equal((await memory.explain(second)).outgoing_edges.filter((edge) => edge.type === 'contradicts').length, 0);
+    await memory.close();
+});
+
+test('project context bounds conflict text and excludes superseded endpoints', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'p', name: 'P' });
+    await manager.createProject({ tenant_id: 'default', project_id: 'p', name: 'P' });
+    await manager.ingestProjectEvent('p', { kind: 'manual_fact', topic: 'database', text: `The database is PostgreSQL. ${'detail '.repeat(1000)}`, at: 1000 });
+    await manager.ingestProjectEvent('p', { kind: 'manual_fact', topic: 'database', text: `The database is MySQL. ${'detail '.repeat(1000)}`, at: 2000 });
+    const before = await manager.getProjectContext('p', 'database', 256);
+    assert.ok(before.contradictions.length > 0);
+    assert.ok(JSON.stringify(before.contradictions).length < 1024);
+    await manager.ingestProjectEvent('p', { kind: 'manual_fact', topic: 'database', text: 'The database is SQLite.', at: 3000, replace_current: true });
+    const after = await manager.getProjectContext('p', 'database', 256);
+    assert.equal(after.contradictions.length, 0);
+    await memory.close();
+});
+
+test('conflict dismissal and memory archival survive reopening and remain project scoped', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-conflict-'));
+    const db_path = join(directory, 'memory.db');
+    const memory = createMemory({ store: 'sqlite', db_path });
+    const config = { tenant_id: 'default', project_id: 'p', name: 'P' };
+    const manager = new project_memory({ ...config, memory });
+    await manager.createProject(config);
+    const first = await manager.ingestProjectEvent('p', { kind: 'manual_fact', topic: 'db', text: 'The database is PostgreSQL.', at: 1000 });
+    await manager.ingestProjectEvent('p', { kind: 'manual_fact', topic: 'db', text: 'The database is MySQL.', at: 2000 });
+    const conflicts = (await manager.recallProject('p', { text: '', token_budget: 2048 }, 'project_historical')).contradictions;
+    assert.equal(conflicts.length, 1);
+    await manager.dismissConflict('p', conflicts[0].edge_id);
+    assert.equal((await manager.recallProject('p', { text: '' }, 'project_historical')).contradictions.length, 0);
+    await memory.close();
+    const reopened = createMemory({ store: 'sqlite', db_path });
+    const reader = new project_memory({ ...config, memory: reopened });
+    await reader.openProject(config);
+    assert.equal((await reader.recallProject('p', { text: '' }, 'project_historical')).contradictions.length, 0);
+    await reader.archiveMemory('p', first);
+    await assert.rejects(reader.archiveMemory('p', 'not-in-project'), /not found/);
+    assert.equal((await reopened.explain(first)).node?.state.status, 'superseded');
+    await reopened.close();
+    const again = createMemory({ store: 'sqlite', db_path });
+    assert.equal((await again.explain(first)).node?.state.status, 'superseded');
+    await again.close();
+    rmSync(directory, { recursive: true, force: true });
+});
+
+test('conflict reports paginate compact entries while preserving the total count', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'p', name: 'P' });
+    await manager.createProject({ tenant_id: 'default', project_id: 'p', name: 'P' });
+    for (const [index, text] of ['The database is PostgreSQL.', 'The database is MySQL.', 'The cache is Redis.', 'The cache is Memcached.'].entries()) {
+        await manager.ingestProjectEvent('p', { kind: 'manual_fact', text, at: 1000 + index * 1000 });
+    }
+    const first = await manager.reportConflicts('p', 0, 1);
+    const second = await manager.reportConflicts('p', 1, 1);
+    assert.equal(first.count, 2);
+    assert.equal(second.count, 2);
+    assert.equal(first.conflicts.length, 1);
+    assert.equal(second.conflicts.length, 1);
+    assert.notEqual(first.conflicts[0].edge_id, second.conflicts[0].edge_id);
+    assert.equal(first.conflicts[0].text_a, null);
+    await memory.close();
+});

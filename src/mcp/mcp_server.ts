@@ -38,6 +38,7 @@ import { register_project_context_tool } from './tools/project_context.js';
 import { register_recall_tool } from './tools/recall.js';
 import { register_remember_decision_tool } from './tools/remember_decision.js';
 import { register_report_conflicts_tool } from './tools/report_conflicts.js';
+import { register_manage_memory_tool } from './tools/manage_memory.js';
 import { register_sync_connector_tool } from './tools/sync_connector.js';
 import { register_update_task_state_tool } from './tools/update_task_state.js';
 import { register_match_skills_tool } from './tools/match_skills.js';
@@ -64,6 +65,7 @@ const tools = {
     longmemory_update_task_state: register_update_task_state_tool,
     longmemory_explain: register_explain_tool,
     longmemory_report_conflicts: register_report_conflicts_tool,
+    longmemory_manage_memory: register_manage_memory_tool,
     longmemory_sync_connector: register_sync_connector_tool,
     longmemory_match_skills: register_match_skills_tool,
     longmemory_manage_skill: register_manage_skill_tool,

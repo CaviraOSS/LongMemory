@@ -67,7 +67,7 @@ export async function get_project_context_packet(memory: long_memory, project: P
         matched_skills: [],
         asset_loadout: asset_loadout ? { ...asset_loadout, selected: [], tokens_used: 0 } : null,
         retrieved_memories: [...recalled.memories, ...code.memories],
-        contradictions: recalled.contradictions,
+        contradictions: [],
         citations: [...recalled.citations, ...code.citations],
         suggested_next_steps: state.agent.next_actions.length ? state.agent.next_actions : tasks.slice(0, 5).map((item) => item.task),
         debug_trace: { task, project_world_id: project.root_world_id, planning: recalled.debug_trace, code: code.debug_trace, tokens_used: 0, token_budget, within_budget: true },
@@ -83,7 +83,15 @@ export async function get_project_context_packet(memory: long_memory, project: P
         contradictions: packet.contradictions,
         suggested_next_steps: packet.suggested_next_steps,
     }));
-    let used = Math.min(fixed, token_budget);
+    let used = fixed;
+    for (const conflict of recalled.contradictions) {
+        const cost = count_tokens(JSON.stringify(conflict));
+        if (used + cost > token_budget) break;
+        packet.contradictions.push(conflict);
+        used += cost;
+    }
+    packet.debug_trace.contradiction_count = recalled.debug_trace.contradiction_count;
+    packet.debug_trace.contradictions_returned = packet.contradictions.length;
     if (asset_loadout && packet.asset_loadout) {
         for (const item of asset_loadout.selected) {
             if (used + item.estimated_tokens > token_budget) {

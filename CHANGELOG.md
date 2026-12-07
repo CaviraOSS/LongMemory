@@ -109,6 +109,9 @@ the end of this file for historical context.
   task in `open_tasks` after `longmemory_update_task_state` marked it
   `completed`, `resolved` or `stale`, until the server restarted. A finished
   task now leaves `open_tasks` at once, as a restarted server reports it.
+- Session turns no longer create false contradictions. Conflict reports are
+  compact and paginated, and project memories and conflicts can be archived
+  or dismissed through MCP and REST.
 - Notes with newline-separated preferences or facts now keep each claim in
   stored summaries without splitting wrapped lines into separate statements.
 - Embedded project-scoped writes. `longmemory_ingest` with a `project_id`,
