@@ -167,6 +167,14 @@ different user through request fields.
 }
 ```
 
+## Manage project memory
+
+`POST /v1/project/memory/manage` requires a writable space and an existing
+project. Send `{"project_id":"my-project","action":"dismiss_conflict","edge_id":"..."}`
+to dismiss a conflict, or `{"project_id":"my-project","action":"archive","memory_id":"..."}`
+to archive a memory. Archiving supersedes the memory and preserves its history.
+The optional `space` field selects a writable space.
+
 ## Explain
 
 ```http

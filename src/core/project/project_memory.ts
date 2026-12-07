@@ -25,7 +25,7 @@ import { get_project_context_packet, type project_context_packet } from './proje
 import { get_project_decisions, type project_decision } from './project_decisions.js';
 import { asset_event_text, skill_event_text } from './project_event_text.js';
 import { import_project_source, ingest_project_event_checked, record_project_sync } from './project_ingest.js';
-import { recall_project_memory, type project_recall_mode, type project_recall_query, type project_recall_result } from './project_recall.js';
+import { collect_project_contradictions, recall_project_memory, type project_recall_mode, type project_recall_query, type project_recall_result } from './project_recall.js';
 import { project_state, type project_event, type project_source_link } from './project_state.js';
 import { get_project_tasks, type project_task } from './project_tasks.js';
 import {
@@ -212,6 +212,39 @@ export class project_memory {
             if (!reused) this.rebuild_summary(state);
             return id;
         }, () => [event.text]);
+    }
+
+    async dismissConflict(project_id: string, edge_id: string): Promise<void> {
+        await this.serialized(async () => {
+            const state = this.state(project_id);
+            if (!(await collect_project_contradictions(this.memory, state)).some((edge) => edge.edge_id === edge_id)) throw new Error(`conflict not found: ${edge_id}`);
+            await this.ingestProjectEvent(project_id, {
+                kind: 'reference', topic: `dismissed:${edge_id}`, text: `Dismissed project contradiction ${edge_id}`,
+                replace_current: true, metadata: { dismissed_conflict_id: edge_id },
+            });
+        });
+    }
+
+    async reportConflicts(project_id: string, offset = 0, limit = 20): Promise<{ count: number; conflicts: import('./project_recall.js').project_contradiction_warning[] }> {
+        const conflicts = await collect_project_contradictions(this.memory, this.state(project_id));
+        return { count: conflicts.length, conflicts: conflicts.slice(offset, offset + limit).map((conflict) => ({ ...conflict, text_a: null, text_b: null })) };
+    }
+
+    async archiveMemory(project_id: string, memory_id: string): Promise<void> {
+        await this.serialized(async () => {
+            const state = this.state(project_id);
+            if (!state.nodes.has(memory_id)) throw new Error(`memory not found: ${memory_id}`);
+            const at = Date.now();
+            await this.memory.applyImportPlan({
+                connector_id: `project:${project_id}`, source_type: 'project_system', sync_item_id: `archive:${memory_id}:${at}`,
+                recorded_at: at, nodes_to_create: [], edges_to_create: [], worlds_to_create: [], entities_to_resolve: [],
+                grounding_refs: [], contracts: [], provenance: [],
+                deletion_or_supersession_actions: [{ type: 'source_deleted', target_node_id: memory_id, replacement_node_key: null, external_id: memory_id, recorded_at: at, reason: 'project memory archived' }],
+                checksum: `archive:${memory_id}:${at}`, warnings: [],
+            });
+            for (const [key, id] of state.current_by_topic) if (id === memory_id) state.current_by_topic.delete(key);
+            this.rebuild_summary(state);
+        });
     }
 
     // The sync fetches, maps and imports the source's items outside the write queue, since that

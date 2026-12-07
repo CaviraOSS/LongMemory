@@ -37,6 +37,7 @@ import { fixed_window_rate_limiter } from './middleware/rate_limit.js';
 import { local_runtime_metrics } from './middleware/telemetry.js';
 import { concurrency_limiter } from './middleware/concurrency.js';
 import { project_context_route } from './routes/project_context.js';
+import { manage_project_memory_route } from './routes/manage_project_memory.js';
 
 export type route_context = {
     memory: long_memory;
@@ -81,6 +82,7 @@ const routes: route[] = [
     { method: 'POST', match: exact('/v1/ingest'), handler: ingest_route },
     { method: 'POST', match: exact('/v1/recall'), handler: recall_route },
     { method: 'POST', match: exact('/v1/project/context'), handler: project_context_route },
+    { method: 'POST', match: exact('/v1/project/memory/manage'), handler: manage_project_memory_route },
     { method: 'GET', match: identified('/v1/explain'), handler: explain_route },
     { method: 'GET', match: exact('/v1/worlds'), handler: worlds_list_route },
     { method: 'GET', match: identified('/v1/worlds'), handler: worlds_route },

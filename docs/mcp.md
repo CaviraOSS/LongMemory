@@ -56,7 +56,7 @@ token or `X-API-Key` as `/v1/*`. `LONGMEMORY_MCP_HTTP=true` also enables it for
 
 ## Tools
 
-The deny-by-default allowlist contains exactly thirteen high-level tools:
+The deny-by-default allowlist includes these high-level tools:
 
 - `longmemory_project_context`
 - `longmemory_recall`
@@ -65,6 +65,7 @@ The deny-by-default allowlist contains exactly thirteen high-level tools:
 - `longmemory_update_task_state`
 - `longmemory_explain`
 - `longmemory_report_conflicts`
+- `longmemory_manage_memory`
 - `longmemory_sync_connector`
 - `longmemory_match_skills`
 - `longmemory_manage_skill`
@@ -79,6 +80,13 @@ Skill matching can filter an agent loadout; Skill management creates immutable
 versions, bindings, or archive versions. CodeGraph is read-only and provides
 symbol search, callers, callees, and reverse impact paths from persisted source
 snapshots.
+
+`longmemory_report_conflicts` returns compact entries and a total `count`;
+use `offset` and `limit` (default 20, maximum 100) to page through them.
+`longmemory_manage_memory` accepts `action: "dismiss_conflict"` with `edge_id`,
+or `action: "archive"` with `memory_id`, plus the project and optional space.
+These operations require write access. Archiving supersedes the memory; it does
+not erase its historical record.
 
 Asset catalog calls discover governed Chat Memory, Skill, LLM-Wiki, and
 CodeGraph records or assemble a target-specific loadout. Asset management is a

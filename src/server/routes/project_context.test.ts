@@ -93,3 +93,17 @@ test('rejects an invalid token budget and reports a missing project without crea
     assert.equal((await memory.listWorlds()).length, worlds_before);
     await store.close();
 });
+
+test('project memory management archives an existing project memory', async () => {
+    const store = test_memory();
+    const manager = new project_memory({ memory: store.memory, tenant_id: 'tenant-1', project_id: 'release', name: 'Release' });
+    await manager.createProject({ tenant_id: 'tenant-1', project_id: 'release', name: 'Release' });
+    const id = await manager.ingestProjectEvent('release', { kind: 'manual_fact', text: 'Release uses SQLite.' });
+    const runtime = new mcp_runtime({ memory: store.memory, tenant_id: 'tenant-1', user_id: 'user-1' });
+    const { manage_project_memory_route } = await import('./manage_project_memory.js');
+    const context = { body: { project_id: 'release', action: 'archive', memory_id: id }, runtime, header_space: null } as route_context;
+    assert.equal((await manage_project_memory_route(context)).status, 200);
+    assert.equal((await store.memory.explain(id)).node?.state.status, 'superseded');
+    await runtime.close();
+    await store.close();
+});

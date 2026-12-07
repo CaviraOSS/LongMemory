@@ -27,29 +27,30 @@ export function register_report_conflicts_tool(server: mcp_server_sdk, runtime: 
     }, async (input) => run_audited_tool(runtime, 'longmemory_report_conflicts', input, async () => {
         const scopes = read_scopes(runtime, input.space);
         if (scopes === 'all') {
-            const results: Array<{ space: string; space_label: string; project_id: string; project_missing: boolean; conflicts: unknown[] }> = [];
+            const results: Array<{ space: string; space_label: string; project_id: string; project_missing: boolean; conflicts: unknown[]; count: number }> = [];
             for (const space of runtime.spaces) {
                 const child = runtime.for_space(space.id);
                 const project_id = child.resolve_project_id(resolve_project(child.access, input.project_id));
                 const project = await scoped_project(child, project_id);
                 if (project === null) {
-                    results.push({ space: space.id, space_label: space.label, project_id, project_missing: true, conflicts: [] });
+                    results.push({ space: space.id, space_label: space.label, project_id, project_missing: true, conflicts: [], count: 0 });
                     continue;
                 }
-                const recalled = await project.recallProject(project_id, { text: '', token_budget: 256 }, 'project_historical');
+                const report = await project.reportConflicts(project_id, input.offset, input.limit);
                 results.push({
                     space: space.id,
                     space_label: space.label,
                     project_id,
                     project_missing: false,
-                    conflicts: recalled.contradictions,
+                    conflicts: report.conflicts,
+                    count: report.count,
                 });
             }
             return {
                 space: 'all',
-                spaces: results.map((r) => ({ space: r.space, space_label: r.space_label, project_id: r.project_id, project_missing: r.project_missing, conflicts: r.conflicts })),
+                spaces: results.map((r) => ({ space: r.space, space_label: r.space_label, project_id: r.project_id, project_missing: r.project_missing, conflicts: r.conflicts, count: r.count })),
                 conflicts: results.flatMap((r) => r.conflicts),
-                count: results.reduce((sum, r) => sum + r.conflicts.length, 0),
+                count: results.reduce((sum, r) => sum + r.count, 0),
                 severity: input.severity ?? 'warning',
             };
         }
@@ -69,12 +70,12 @@ export function register_report_conflicts_tool(server: mcp_server_sdk, runtime: 
                 project_missing: true,
             };
         }
-        const recalled = await project.recallProject(project_id, { text: '', token_budget: 256 }, 'project_historical');
+        const report = await project.reportConflicts(project_id, input.offset, input.limit);
         return {
             project_id,
             severity: input.severity ?? 'warning',
-            conflicts: recalled.contradictions,
-            count: recalled.contradictions.length,
+            conflicts: report.conflicts,
+            count: report.count,
             space: space.id,
             space_label: space.label,
         };

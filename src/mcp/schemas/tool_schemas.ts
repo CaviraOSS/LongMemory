@@ -111,6 +111,15 @@ export const report_conflicts_schema = {
     space,
     project_id: z.string().trim().min(1),
     severity: z.enum(['info', 'warning', 'error', 'critical']).optional(),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+};
+
+export const manage_memory_schema = {
+    space, project_id,
+    action: z.enum(['archive', 'dismiss_conflict']),
+    memory_id: optional_text,
+    edge_id: optional_text,
 };
 
 export const sync_connector_schema = {

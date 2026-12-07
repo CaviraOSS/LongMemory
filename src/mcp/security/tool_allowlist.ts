@@ -23,6 +23,7 @@ export const mcp_tool_names = [
     'longmemory_update_task_state',
     'longmemory_explain',
     'longmemory_report_conflicts',
+    'longmemory_manage_memory',
     'longmemory_sync_connector',
     'longmemory_match_skills',
     'longmemory_manage_skill',

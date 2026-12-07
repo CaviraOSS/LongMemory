@@ -444,7 +444,7 @@ export class IngestEngine {
     private register_relationship_node(node: HydroNode): void {
         // register every claim the node carries as the "current" pointer for its topic,
         // not just the first one, so later clauses remain reachable for future reconciliation.
-        if (node.state.status === 'active' && node.temporal.superseded_at === null) {
+        if (node.metadata.project_event_kind !== 'session_turn' && node.state.status === 'active' && node.temporal.superseded_at === null) {
             for (const claim of node_claims(node)) {
                 const key = relationship_key(node.world.world_id, node.metadata.user_id ?? node.provenance.created_by, claim.topic);
                 const prior_id = this.current_claim_nodes.get(key);

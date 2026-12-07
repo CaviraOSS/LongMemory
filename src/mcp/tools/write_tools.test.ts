@@ -198,3 +198,13 @@ test('an ingest without project_id audits the default project it wrote to', asyn
     assert.equal(entry?.project_id, reply.project_id, 'the audit entry must name the project the ingest wrote');
     await f.close();
 });
+
+test('memory management refuses a read-only space', async () => {
+    const f = fixture();
+    const { server, tools } = capture_server();
+    const { register_manage_memory_tool } = await import('./manage_memory.js');
+    register_manage_memory_tool(server, f.runtime());
+    const manage = tools.find((tool) => tool.name === 'longmemory_manage_memory')!.handler;
+    await assert.rejects(manage({ action: 'archive', project_id: 'p', memory_id: 'id', space: 'team:readers' }), /not writable|read-only|space_forbidden/i);
+    await f.close();
+});

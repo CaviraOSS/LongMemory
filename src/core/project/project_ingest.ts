@@ -105,7 +105,7 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
             next_actions: event.next_actions ?? [],
             citation: { source_type: event.source_type ?? 'project_fact', external_id: event.external_id ?? event_id, url: event.url ?? null, repo: event.repo ?? null, branch: event.branch ?? null, commit: event.commit ?? null, file_path: event.file_path ?? null, line_start: event.line_start ?? null, line_end: event.line_end ?? null, checksum },
         },
-        conflict_behavior: (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
+        conflict_behavior: event.kind === 'session_turn' || (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
         vector,
     };
     const current = state.current_by_topic.get(`${event.kind}:${topic}`);
