@@ -688,6 +688,13 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/loka0001">
+                    <img src="https://avatars.githubusercontent.com/u/208188155?v=4" width="100;" alt="loka0001"/>
+                    <br />
+                    <sub><b>Malek Mesbah</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/jasonkneen">
                     <img src="https://avatars.githubusercontent.com/u/502002?v=4" width="100;" alt="jasonkneen"/>
                     <br />
@@ -701,6 +708,8 @@ validator.
                     <sub><b>shan</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/naabakkcrypto">
                     <img src="https://avatars.githubusercontent.com/u/258882739?v=4" width="100;" alt="naabakkcrypto"/>
@@ -708,8 +717,6 @@ validator.
                     <sub><b>Naabakk</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/mikemikimike">
                     <img src="https://avatars.githubusercontent.com/u/186855910?v=4" width="100;" alt="mikemikimike"/>
@@ -745,6 +752,8 @@ validator.
                     <sub><b>buyua9</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/aziham">
                     <img src="https://avatars.githubusercontent.com/u/94932043?v=4" width="100;" alt="aziham"/>
@@ -752,8 +761,6 @@ validator.
                     <sub><b>Hamza</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/GPT-AGI">
                     <img src="https://avatars.githubusercontent.com/u/181050363?v=4" width="100;" alt="GPT-AGI"/>
@@ -789,6 +796,8 @@ validator.
                     <sub><b>Joseph Goksu</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/EikoocS">
                     <img src="https://avatars.githubusercontent.com/u/80829508?v=4" width="100;" alt="EikoocS"/>
@@ -796,8 +805,6 @@ validator.
                     <sub><b>EikoocS</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/Dhravya">
                     <img src="https://avatars.githubusercontent.com/u/63950637?v=4" width="100;" alt="Dhravya"/>
@@ -833,6 +840,8 @@ validator.
                     <sub><b>auto-pr-bot</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/anush008">
                     <img src="https://avatars.githubusercontent.com/u/46051506?v=4" width="100;" alt="anush008"/>
@@ -840,8 +849,6 @@ validator.
                     <sub><b>Anush</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/annelchavez-11594">
                     <img src="https://avatars.githubusercontent.com/u/271067077?v=4" width="100;" alt="annelchavez-11594"/>
