@@ -46,6 +46,19 @@ const texts = async (memory: long_memory, ids: Iterable<string>): Promise<string
     return values.flatMap((item) => item.node && item.node.state.status === 'active' ? [item.node.content.raw] : []);
 };
 
+const fit_text = (text: string, budget: number): string => {
+    if (count_tokens(text) <= budget) return text;
+    const points = Array.from(text);
+    let low = 0;
+    let high = points.length;
+    while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (count_tokens(`${points.slice(0, middle).join('')}…`) <= budget) low = middle;
+        else high = middle - 1;
+    }
+    return low ? `${points.slice(0, low).join('')}…` : '';
+};
+
 export async function get_project_context_packet(memory: long_memory, project: ProjectWorld, state: project_state, task: string, token_budget = 2048, skill_matches: project_skill_match[] = [], asset_loadout: memory_asset_loadout | null = null): Promise<project_context_packet> {
     const recalled = await recall_project_memory(memory, project, state, { text: task, token_budget, k: 50 }, 'project_planning');
     const code = await recall_project_memory(memory, project, state, { text: task, token_budget, k: 50 }, 'project_code');
@@ -72,7 +85,8 @@ export async function get_project_context_packet(memory: long_memory, project: P
         suggested_next_steps: state.agent.next_actions.length ? state.agent.next_actions : tasks.slice(0, 5).map((item) => item.task),
         debug_trace: { task, project_world_id: project.root_world_id, planning: recalled.debug_trace, code: code.debug_trace, tokens_used: 0, token_budget, within_budget: true },
     };
-    const fixed = count_tokens(JSON.stringify({
+    // These fields are returned even when recall selects no memories.
+    const fixed_tokens = () => count_tokens(JSON.stringify({
         project_summary: packet.project_summary,
         current_goal: packet.current_goal,
         hard_constraints: packet.hard_constraints,
@@ -83,7 +97,45 @@ export async function get_project_context_packet(memory: long_memory, project: P
         contradictions: packet.contradictions,
         suggested_next_steps: packet.suggested_next_steps,
     }));
-    let used = fixed;
+    if (fixed_tokens() > token_budget) {
+        const text_limit = Math.floor(token_budget / 4);
+        packet.project_summary = fit_text(packet.project_summary, text_limit);
+        if (packet.current_goal) packet.current_goal = fit_text(packet.current_goal, text_limit);
+        packet.hard_constraints = packet.hard_constraints.map((item) => fit_text(item, text_limit));
+        packet.relevant_architecture = packet.relevant_architecture.map((item) => fit_text(item, text_limit));
+        packet.known_failures = packet.known_failures.map((item) => fit_text(item, text_limit));
+        packet.suggested_next_steps = packet.suggested_next_steps.map((item) => fit_text(item, text_limit));
+    }
+    const prune = <K extends 'suggested_next_steps' | 'known_failures' | 'relevant_architecture' | 'open_tasks' | 'active_decisions' | 'hard_constraints'>(field: K) => {
+        if (fixed_tokens() <= token_budget) return;
+        const items = packet[field];
+        let low = 0;
+        let high = items.length;
+        while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            packet[field] = items.slice(0, middle) as project_context_packet[K];
+            if (fixed_tokens() <= token_budget) low = middle;
+            else high = middle - 1;
+        }
+        packet[field] = items.slice(0, low) as project_context_packet[K];
+    };
+    for (const field of ['suggested_next_steps', 'known_failures', 'relevant_architecture', 'open_tasks', 'active_decisions', 'hard_constraints'] as const) {
+        prune(field);
+    }
+    if (fixed_tokens() > token_budget) packet.current_goal = null;
+    if (fixed_tokens() > token_budget) {
+        const summary = Array.from(packet.project_summary);
+        let low = 0;
+        let high = summary.length;
+        while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            packet.project_summary = summary.slice(0, middle).join('');
+            if (fixed_tokens() <= token_budget) low = middle;
+            else high = middle - 1;
+        }
+        packet.project_summary = summary.slice(0, low).join('');
+    }
+    let used = fixed_tokens();
     for (const conflict of recalled.contradictions) {
         const cost = count_tokens(JSON.stringify(conflict));
         if (used + cost > token_budget) break;
