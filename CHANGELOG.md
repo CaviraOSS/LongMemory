@@ -56,6 +56,8 @@ the end of this file for historical context.
 
 ### Fixes
 
+- Updated dashboard dependencies to address reported vulnerabilities and enabled
+  trusted npm publishing with an npm-only manual release option.
 - The dashboard retrieves filtered pages for Memories, activity, and top
   memories, and retrieves compact summaries for statistics and the sector
   timeline instead of downloading complete timeline responses.
