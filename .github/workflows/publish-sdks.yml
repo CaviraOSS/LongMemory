@@ -16,6 +16,12 @@ on:
     release:
         types: [published]
     workflow_dispatch:
+        inputs:
+            target:
+                description: Packages to publish
+                type: choice
+                options: [all, npm]
+                default: all
 
 permissions:
     contents: read
@@ -49,16 +55,15 @@ jobs:
                   version: 11.5.2
             - uses: actions/setup-node@v4
               with:
-                  node-version: 22
+                  node-version: 24
                   registry-url: https://registry.npmjs.org
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
             - run: pnpm build
             - run: npm publish --access public --provenance
-              env:
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     npm-legacy-bridge:
+        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
         needs: [validate, npm]
         runs-on: ubuntu-latest
         steps:
@@ -75,6 +80,7 @@ jobs:
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     pypi-longmemory-sdk:
+        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
         needs: validate
         runs-on: ubuntu-latest
         environment:
@@ -94,6 +100,7 @@ jobs:
                   packages-dir: packages/longmemory-py/dist
 
     pypi-legacy-bridge:
+        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
         needs: [validate, pypi-longmemory-sdk]
         runs-on: ubuntu-latest
         environment:
@@ -113,6 +120,7 @@ jobs:
                   packages-dir: packages/openmemory-py/dist
 
     n8n:
+        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
         needs: validate
         runs-on: ubuntu-latest
         steps:
@@ -132,6 +140,7 @@ jobs:
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     vscode:
+        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
         needs: validate
         runs-on: ubuntu-latest
         steps:
