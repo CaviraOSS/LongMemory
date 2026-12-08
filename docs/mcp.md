@@ -175,6 +175,9 @@ Space selection precedence:
 4. With several accessible spaces and no explicit scope, reads use `all`; single-space responses keep their shape with additive `space`/`space_label` fields.
 
 `project_context` with `all` returns per-space packets. A missing project yields `project_missing` in the packet and creates nothing.
+When fixed project fields exceed `token_budget`, their text is shortened and
+lower-priority entries are omitted. Constraints are retained ahead of optional
+architecture, failures, and suggested next steps.
 
 ## Authentication
 
