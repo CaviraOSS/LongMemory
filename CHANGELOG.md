@@ -112,6 +112,9 @@ the end of this file for historical context.
 - Session turns no longer create false contradictions. Conflict reports are
   compact and paginated, and project memories and conflicts can be archived
   or dismissed through MCP and REST.
+- Project context now bounds summary, constraint, architecture, failure, and
+  next-step text before selecting other content, so those fixed fields cannot
+  consume more than the requested token budget on their own.
 - Notes with newline-separated preferences or facts now keep each claim in
   stored summaries without splitting wrapped lines into separate statements.
 - Embedded project-scoped writes. `longmemory_ingest` with a `project_id`,

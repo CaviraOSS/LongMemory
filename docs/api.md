@@ -156,6 +156,8 @@ Returns the same bounded `longmemory.project-context.v1` coding brief as
 route is read-only and never creates a project hierarchy. The API key fixes the
 server identity used for governed asset access, so callers cannot impersonate a
 different user through request fields.
+Long project summaries and fixed context fields may be shortened or omitted to
+fit the requested `token_budget`.
 
 ```json
 {

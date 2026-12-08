@@ -22,6 +22,7 @@ import { ConnectorRegistry } from '../connectors/connector_registry.js';
 import { public_permission } from '../connectors/permission.js';
 import type { SourceDocument } from '../connectors/source_document.js';
 import { createMemory, type long_memory } from '../create_memory.js';
+import { count_tokens } from '../recall/context_builder.js';
 import type { memory_asset_input } from './project_assets.js';
 import { project_memory } from './project_memory.js';
 import type { project_skill_input } from './project_skills.js';
@@ -908,6 +909,39 @@ test('project context bounds conflict text and excludes superseded endpoints', a
     await manager.ingestProjectEvent('p', { kind: 'manual_fact', topic: 'database', text: 'The database is SQLite.', at: 3000, replace_current: true });
     const after = await manager.getProjectContext('p', 'database', 256);
     assert.equal(after.contradictions.length, 0);
+    await memory.close();
+});
+
+test('project context bounds fixed summary and constraint fields', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const manager = new project_memory({ memory, tenant_id: 'default', project_id: 'p', name: 'P' });
+    const description = 'Project description '.repeat(300);
+    const constraint = 'Keep the audit trail. '.repeat(300);
+    await manager.createProject({ tenant_id: 'default', project_id: 'p', name: 'P', description });
+    await manager.ingestProjectEvent('p', { kind: 'constraint', text: constraint });
+    for (const budget of [64, 256]) {
+        const packet = await manager.getProjectContext('p', 'planning', budget);
+        const fixed = {
+            project_summary: packet.project_summary,
+            current_goal: packet.current_goal,
+            hard_constraints: packet.hard_constraints,
+            relevant_architecture: packet.relevant_architecture,
+            active_decisions: packet.active_decisions,
+            open_tasks: packet.open_tasks,
+            known_failures: packet.known_failures,
+            contradictions: packet.contradictions,
+            suggested_next_steps: packet.suggested_next_steps,
+        };
+        assert.ok(count_tokens(JSON.stringify(fixed)) <= budget);
+        assert.equal(packet.debug_trace.within_budget, true);
+        if (budget === 256) {
+            assert.ok(packet.project_summary.length > 0);
+            assert.ok(packet.hard_constraints.length > 0);
+        }
+    }
+    const roomy = await manager.getProjectContext('p', 'planning', 4096);
+    assert.equal(roomy.project_summary, description);
+    assert.deepEqual(roomy.hard_constraints, [constraint]);
     await memory.close();
 });
 
