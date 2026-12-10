@@ -422,9 +422,9 @@ export class project_memory {
 
     // The asset's event takes its text from the input alone, so it starts embedding before the write
     // waits for its turn.
-    registerAsset(project_id: string, input: memory_asset_input): Promise<memory_asset> {
+    registerAsset(project_id: string, input: memory_asset_input, access?: memory_asset_access): Promise<memory_asset> {
         this.state(project_id);
-        return this.serialized(() => register_memory_asset(this, project_id, input), () => [asset_event_text(input.type, input.name, input.description)]);
+        return this.serialized(() => register_memory_asset(this, project_id, input, access), () => [asset_event_text(input.type, input.name, input.description)]);
     }
 
     getAsset(project_id: string, asset_id: string): Promise<memory_asset | null> {
