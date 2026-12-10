@@ -47,9 +47,10 @@ const context_items = (items: readonly ranked_item[], included: ReadonlySet<stri
 
 // The trace explains the memories the reply returns: it keeps the context's candidates and
 // counts the rest, which the trace's retrieved, accepted and rejected totals already summarize.
-const context_trace = <trace extends { candidates: readonly trace_candidate[] }>(trace: trace, included: ReadonlySet<string>) => {
+const context_trace = <trace extends { candidates: readonly trace_candidate[]; retrieved: number }>(trace: trace, included: ReadonlySet<string>) => {
     const candidates = trace.candidates.filter((candidate) => included.has('memory_id' in candidate ? candidate.memory_id : candidate.id));
-    return { ...trace, candidates, omitted_candidates: trace.candidates.length - candidates.length };
+    const total = 'grounded_accepted' in trace ? trace.candidates.length : trace.retrieved;
+    return { ...trace, candidates, omitted_candidates: total - candidates.length };
 };
 
 const shape_ranked = (result: ranked_recall, full_records: boolean) => {
