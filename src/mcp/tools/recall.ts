@@ -115,8 +115,8 @@ const shape_recall = (result: recall_result, budget: number, full_records: boole
     'timeline' in result ? shape_historical(result, budget, full_records) : shape_ranked(result, full_records);
 
 // The tool schema has no k, and a missing k is not a default: strict keeps every admitted
-// node and associative scores the whole graph before this reply is shaped. token_budget only
-// trims context.text. Cap the engine at a few notes per budget so the work stays bounded.
+// node before this reply is shaped. Limit retained results by the context budget;
+// candidate scoring may still inspect the full set of admitted nodes.
 export const recall_k = (token_budget: number): number => Math.min(32, Math.max(8, Math.ceil(token_budget / 64)));
 
 // An all-spaces entry: the space's reply body, with the fields a ranked body lacks defaulted.

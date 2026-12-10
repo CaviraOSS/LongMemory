@@ -56,8 +56,6 @@ the end of this file for historical context.
 
 ### Fixes
 
-- `longmemory_recall` now passes a bounded `k` (`min(32, max(8, ceil(token_budget / 64)))`). The tool schema has no `k`, and a missing `k` is not a default: strict recall kept every admitted node and associative recall scored the whole graph before the reply was shaped. `token_budget` still only trims `context.text`. REST and CLI callers that omit `k` are unchanged.
-
 - The dashboard retrieves filtered pages for Memories, activity, and top
   memories, and retrieves compact summaries for statistics and the sector
   timeline instead of downloading complete timeline responses.
