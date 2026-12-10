@@ -407,3 +407,23 @@ test('control mode: a memory stored in an explicit project stays hidden from ano
         await f.close();
     }
 });
+
+test('explain enforces source permissions in shared spaces', async () => {
+    const f = await control_fixture();
+    try {
+        const saved = await post(f.base, '/v1/ingest', { text: 'The database is PostgreSQL.', space: 'team:core', contract: { source_permission: { scope: 'user_only', user_ids: ['alice'], team_ids: [], project_ids: [], source_id: null } } }, f.tokens.alice);
+        assert.equal(saved.status, 201);
+        const id = encodeURIComponent(saved.body.data.node.id);
+        assert.equal((await get(f.base, `/v1/explain/${id}?space=team:core`, f.tokens.alice)).status, 200);
+        assert.equal((await get(f.base, `/v1/explain/${id}?space=team:core`, f.tokens.bob)).status, 404);
+        assert.equal((await get(f.base, `/v1/explain/${id}?space=all`, f.tokens.bob)).status, 404);
+        const publicNode = await post(f.base, '/v1/ingest', { text: 'The database is MySQL.', space: 'team:core' }, f.tokens.alice);
+        assert.equal(publicNode.status, 201);
+        const publicId = encodeURIComponent(publicNode.body.data.node.id);
+        const ownerView = await get(f.base, `/v1/explain/${publicId}?space=team:core`, f.tokens.alice);
+        assert.ok(JSON.stringify(ownerView.body.data.incoming_edges).includes(saved.body.data.node.id) || JSON.stringify(ownerView.body.data.outgoing_edges).includes(saved.body.data.node.id));
+        const result = await get(f.base, `/v1/explain/${publicId}?space=team:core`, f.tokens.bob);
+        assert.equal(result.status, 200);
+        assert.equal(JSON.stringify(result.body).includes(saved.body.data.node.id), false);
+    } finally { await f.close(); }
+});

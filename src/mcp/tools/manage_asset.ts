@@ -55,7 +55,7 @@ export function register_manage_asset_tool(server: mcp_server_sdk, runtime: mcp_
             content_ref: required(input.content_ref, 'content_ref'), status: input.status, visibility: input.visibility,
             team_ids: input.team_ids, acl: input.acl, bindings: input.bindings?.map((binding) => ({ ...binding, required: binding.required ?? false, enabled: binding.enabled ?? true, created_by: binding.created_by ?? child.access.user_id })),
             confidence: input.confidence, expires_at: input.expires_at, labels: input.labels, payload: input.payload, metadata: input.metadata,
-        });
+        }, { user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles], agent_id: child.access.agent_id ?? undefined, framework: child.access.framework ?? undefined });
         return { project_id, action: input.action, asset, space: space.id, space_label: space.label };
     }));
 }

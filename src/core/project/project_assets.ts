@@ -235,7 +235,7 @@ export async function list_memory_assets(manager: project_memory, project_id: st
 export const get_memory_asset = async (manager: project_memory, project_id: string, asset_id: string): Promise<memory_asset | null> =>
     (await list_memory_assets(manager, project_id, true)).find((asset) => asset.asset_id === asset_id) ?? null;
 
-export async function register_memory_asset(manager: project_memory, project_id: string, input: memory_asset_input): Promise<memory_asset> {
+export async function register_memory_asset(manager: project_memory, project_id: string, input: memory_asset_input, access?: memory_asset_access): Promise<memory_asset> {
     const type = required_enum(input.type, asset_types, 'asset type');
     const name = input.name.trim();
     const description = input.description.trim();
@@ -244,6 +244,11 @@ export async function register_memory_asset(manager: project_memory, project_id:
     if (!name || !description || !owner_id || !content_ref) throw new Error('asset name, description, owner_id, and content_ref are required');
     const asset_id = input.asset_id?.trim() || `asset:${type}:${hash_canonical([project_id, type, name, content_ref]).slice(0, 24)}`;
     const prior = await get_memory_asset(manager, project_id, asset_id);
+    if (prior && access) {
+        const decision = decide_memory_asset_access(prior, access, 'manage');
+        if (!decision.allowed) throw new Error(`permission denied for asset ${asset_id}: ${decision.reason}`);
+    }
+    const effective_owner_id = prior?.owner_id ?? owner_id;
     const status = required_enum(input.status ?? prior?.status ?? 'draft', asset_statuses, 'asset status');
     if (prior && !transitions[prior.status].has(status)) throw new Error(`invalid asset status transition: ${prior.status} -> ${status}`);
     const at = input.at ?? Date.now();
@@ -251,7 +256,7 @@ export async function register_memory_asset(manager: project_memory, project_id:
     const expires_at = input.expires_at === undefined ? prior?.expires_at ?? null : input.expires_at;
     if (expires_at !== null && (!Number.isFinite(expires_at) || expires_at <= at)) throw new Error('asset expires_at must be after its update time');
     const asset: Omit<memory_asset, 'node_id'> = {
-        asset_id, project_id, type, name, description, owner_id, source_type: input.source_type.trim() || prior?.source_type || 'asset_registry',
+        asset_id, project_id, type, name, description, owner_id: effective_owner_id, source_type: input.source_type.trim() || prior?.source_type || 'asset_registry',
         source_ref: input.source_ref === undefined ? prior?.source_ref ?? null : input.source_ref,
         content_ref, version: (prior?.version ?? 0) + 1, status,
         visibility: required_enum(input.visibility ?? prior?.visibility ?? 'private', visibilities, 'asset visibility'), team_ids: clean_strings(input.team_ids ?? prior?.team_ids),
@@ -262,9 +267,9 @@ export async function register_memory_asset(manager: project_memory, project_id:
     };
     await manager.ingestProjectEvent(project_id, {
         kind: 'asset', topic: asset_id, text: asset_event_text(type, name, description), at, subjective: true, replace_current: true,
-        source_type: 'asset_registry', source_id: asset.source_type, owner: owner_id,
+        source_type: 'asset_registry', source_id: asset.source_type, owner: effective_owner_id,
         metadata: {
-            asset_id, asset_type: type, asset_name: name, asset_description: description, asset_owner_id: owner_id,
+            asset_id, asset_type: type, asset_name: name, asset_description: description, asset_owner_id: effective_owner_id,
             asset_source_type: asset.source_type, asset_source_ref: asset.source_ref, asset_content_ref: content_ref,
             asset_version: asset.version, asset_status: status, asset_visibility: asset.visibility, asset_team_ids: asset.team_ids,
             asset_acl: asset.acl, asset_bindings: asset.bindings, asset_confidence: asset.confidence, asset_expires_at: expires_at,
