@@ -56,7 +56,7 @@ function import_values(text: string, language: string): string[] {
             : language === 'Go'
                 ? [/^\s*import\s+(?:\w+\s+)?"([^"]+)"/gm, /^\s*"([^"]+)"/gm]
                 : language === 'Rust'
-                    ? [/^\s*(?:use|extern\s+crate)\s+([^;]+);/gm]
+                    ? [/^[ \t]*(?:use|extern[ \t]+crate)[ \t]+([^\s;][^;\r\n]*);/gm]
                     : language.match(/Java|Kotlin|Scala|C#|Swift/)
                         ? [/^\s*import\s+([\w.*]+)/gm, /^\s*using\s+([\w.]+)/gm]
                         : language === 'PHP'
@@ -185,15 +185,21 @@ export function extract_text(path: string, data: Uint8Array, mime_type: string |
     if (analysis.binary) return { text: '', analysis };
     let text = Buffer.from(data).toString('utf8');
     if (mime_type?.includes('html') || /\.html?$/i.test(path)) {
-        text = text
-            .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        const lower = text.toLowerCase();
+        const blocked = /<(script|style|noscript)\b[^<>]*>/gi;
+        let cleaned = '', cursor = 0, match: RegExpExecArray | null;
+        while ((match = blocked.exec(text))) {
+            cleaned += text.slice(cursor, match.index) + ' ';
+            const end = lower.indexOf(`</${match[1].toLowerCase()}>`, blocked.lastIndex);
+            cursor = end < 0 ? text.length : end + match[1].length + 3;
+            blocked.lastIndex = cursor;
+            if (end < 0) break;
+        }
+        text = (cleaned + text.slice(cursor))
             .replace(/<br\s*\/?>/gi, '\n')
             .replace(/<\/p>|<\/div>|<\/h[1-6]>/gi, '\n')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/&nbsp;/g, ' ')
-            .replace(/&amp;/g, '&')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
+            .replace(/<[^<>]*>/g, ' ')
+            .replace(/&(nbsp|amp|lt|gt);/g, (entity) => ({ '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>' })[entity] ?? entity)
             .replace(/[ \t]+/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
             .trim();

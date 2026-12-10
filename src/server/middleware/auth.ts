@@ -25,8 +25,11 @@ const equal = (left: string, right: string) => {
     return a.length === b.length && timingSafeEqual(a, b);
 };
 
-const bearer = (request: IncomingMessage): string | undefined =>
-    request.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+const bearer = (request: IncomingMessage): string | undefined => {
+    const value = request.headers.authorization;
+    if (!value || !/^Bearer\s/i.test(value)) return undefined;
+    return value.slice(7).trimStart() || undefined;
+};
 
 const header_value = (request: IncomingMessage, key: string): string | undefined => {
     const value = request.headers[key];

@@ -19,6 +19,7 @@ import type { source_context, source_document, source_item, source_page, source_
 import { detect_content_type, extract_content } from '../extraction/content_extractor.js';
 
 type json = Record<string, any>;
+const drive_literal = (value: string) => value.replace(/[\\']/g, '\\$&');
 
 export type cloud_transport_options = connector_transport_options & {
     access_token?: string;
@@ -73,9 +74,9 @@ export class google_workspace_transport extends oauth_transport {
         let cursor: string | null = query.cursor ?? null;
         do {
             const clauses = ['trashed = false'];
-            if (this.options.folder_id) clauses.push(`'${this.options.folder_id.replace(/'/g, "\\'")}' in parents`);
+            if (this.options.folder_id) clauses.push(`'${drive_literal(this.options.folder_id)}' in parents`);
             if (this.mime) clauses.push(`mimeType = '${this.mime}'`);
-            if (query.search) clauses.push(`name contains '${query.search.replace(/'/g, "\\'")}'`);
+            if (query.search) clauses.push(`name contains '${drive_literal(query.search)}'`);
             const params = new URLSearchParams({ q: clauses.join(' and '), pageSize: String(Math.min(100, limit - items.length)), fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,md5Checksum,version,webViewLink,parents,owners)' });
             if (cursor) params.set('pageToken', cursor);
             const payload = await this.json(`https://www.googleapis.com/drive/v3/files?${params}`, {}, context);
