@@ -263,7 +263,8 @@ const recall_runtime = (runtime = new mcp_runtime({ user_id: 'agent', project_id
 };
 
 test('recall passes a bounded k so a missing limit cannot rank the whole store', async () => {
-    const { runtime, recall } = recall_runtime();
+    const { runtime, recall, ingest_steps } = recall_runtime();
+    await ingest_steps(0, 1);
     const seen: Array<number | undefined> = [];
     const memory = runtime.memory;
     const original = memory.recall.bind(memory);
