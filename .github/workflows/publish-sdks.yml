@@ -20,7 +20,7 @@ on:
             target:
                 description: Packages to publish
                 type: choice
-                options: [all, npm]
+                options: [all, npm, pypi]
                 default: all
 
 permissions:
@@ -46,6 +46,7 @@ jobs:
             - run: pnpm integration:claude:validate
 
     npm:
+        if: github.event_name != 'workflow_dispatch' || inputs.target != 'pypi'
         needs: validate
         runs-on: ubuntu-latest
         steps:
@@ -62,7 +63,7 @@ jobs:
             - run: npm publish --access public --provenance
 
     npm-legacy-bridge:
-        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all'
         needs: [validate, npm]
         runs-on: ubuntu-latest
         steps:
@@ -99,7 +100,7 @@ jobs:
                   packages-dir: packages/longmemory-py/dist
 
     pypi-legacy-bridge:
-        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all'
         needs: [validate, pypi-longmemory-sdk]
         runs-on: ubuntu-latest
         environment:
@@ -119,7 +120,7 @@ jobs:
                   packages-dir: packages/openmemory-py/dist
 
     n8n:
-        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all'
         needs: validate
         runs-on: ubuntu-latest
         steps:
@@ -139,7 +140,7 @@ jobs:
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     vscode:
-        if: github.event_name != 'workflow_dispatch' || inputs.target != 'npm'
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all'
         needs: validate
         runs-on: ubuntu-latest
         steps:
