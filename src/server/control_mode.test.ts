@@ -427,3 +427,19 @@ test('explain enforces source permissions in shared spaces', async () => {
         assert.equal(JSON.stringify(result.body).includes(saved.body.data.node.id), false);
     } finally { await f.close(); }
 });
+
+test('control mode rejects caller-supplied project and source grants in recall and timeline', async () => {
+    const f = await control_fixture();
+    try {
+        for (const permission of [{ scope: 'project', project_ids: ['victimproj'], source_id: null }, { scope: 'source', project_ids: [], source_id: 'victimsrc' }]) {
+            const saved = await post(f.base, '/v1/ingest', { text: `restrictedmarker ${permission.scope}`, space: 'team:core', contract: { source_permission: { ...permission, user_ids: [], team_ids: [] } } }, f.tokens.alice);
+            assert.equal(saved.status, 201);
+        }
+        const recall = await post(f.base, '/v1/recall', { text: 'restrictedmarker', mode: 'historical', space: 'team:core', permission_context: { project_ids: ['victimproj'], source_ids: ['victimsrc'] } }, f.tokens.bob);
+        assert.equal(recall.status, 200);
+        assert.equal(JSON.stringify(recall.body).includes('restrictedmarker project') || JSON.stringify(recall.body).includes('restrictedmarker source'), false);
+        const timeline = await get(f.base, '/v1/timeline?space=team:core&permission_project_ids=victimproj&permission_source_ids=victimsrc', f.tokens.bob);
+        assert.equal(timeline.status, 200);
+        assert.equal(JSON.stringify(timeline.body).includes('restrictedmarker'), false);
+    } finally { await f.close(); }
+});
