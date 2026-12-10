@@ -36,8 +36,14 @@ export function parse_markdown_sections(content: string): markdown_section[] {
     for (let index = 0; index < lines.length; index++) {
         if (/^\s*```/.test(lines[index])) fence = !fence;
         if (fence) continue;
-        const match = lines[index].match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
-        if (match) headings.push({ line: index, level: match[1].length, heading: match[2] });
+        const match = lines[index].match(/^(#{1,6})[ \t]+(.*)$/);
+        if (match) {
+            let heading = match[2].trimEnd();
+            let end = heading.length;
+            while (end > 0 && heading[end - 1] === '#') end--;
+            heading = heading.slice(0, end).trimEnd();
+            if (heading) headings.push({ line: index, level: match[1].length, heading });
+        }
     }
     if (!headings.length) return [{ key: 'document', heading: 'Document', level: 1, path: ['Document'], content, start_line: 1, end_line: lines.length, checksum: hash(content) }];
     const sections: markdown_section[] = [];

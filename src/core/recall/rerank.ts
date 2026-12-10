@@ -170,8 +170,8 @@ export function prepare_evidence_query(text: string, nodes: readonly HydroNode[]
     const mentioned = [...speakers].filter((speaker) => words.includes(` ${strict_recall_tokens(speaker).join(' ')} `));
     const subject = mentioned.length === 1 ? mentioned[0]
         : /\b(?:i|me|my|mine)\b/i.test(text) && !/\b(?:you|your|assistant)\b/i.test(text) ? 'user' : null;
-    const exclusion = /\b(?:besides|apart from|other than|except for)\s+(.+?)[?.!]*$/i.exec(text);
-    const excluded = new Set(exclusion ? evidence_tokens(exclusion[1]).filter((term) => !generic_terms.has(term)) : []);
+    const exclusion = /\b(?:besides|apart from|other than|except for)\s/i.exec(text);
+    const excluded = new Set(exclusion ? evidence_tokens(text.slice(exclusion.index + exclusion[0].length)).filter((term) => !generic_terms.has(term)) : []);
     const subject_terms = new Set(subject ? evidence_tokens(subject) : []);
     const terms = new Set(evidence_tokens(exclusion ? text.slice(0, exclusion.index) : text)
         .filter((term) => !subject_terms.has(term) && !generic_terms.has(term)));

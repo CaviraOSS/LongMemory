@@ -17,7 +17,7 @@ import { connector_transport, type connector_transport_options } from './base.js
 import { extract_text } from './extractors/file_analysis.js';
 import type { source_capability, source_context, source_document, source_item, source_page, source_query } from './types.js';
 
-const decode = (value: string) => value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').trim();
+const decode = (value: string) => value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&(amp|lt|gt|quot);/g, (entity) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' })[entity] ?? entity).trim();
 const tag = (xml: string, name: string) => decode(xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${name}>`, 'i'))?.[1] ?? '');
 
 export type web_transport_options = connector_transport_options & { urls: string[]; id?: string; display_name?: string; headers?: Record<string, string> };

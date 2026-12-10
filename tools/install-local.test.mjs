@@ -830,3 +830,15 @@ test('kilo host merges JSONC, preserves comments, and is idempotent', async () =
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
 });
+
+test('default_run executes paths with shell metacharacters literally', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lm-command-'));
+    try {
+        const executable = join(dir, 'node;touch injected');
+        symlinkSync(process.execPath, executable);
+        const result = default_run(executable, ['-e', 'process.stdout.write(process.argv[1])', 'literal; touch injected'], { cwd: dir });
+        assert.equal(result.code, 0);
+        assert.equal(result.stdout, 'literal; touch injected');
+        assert.equal(existsSync(join(dir, 'injected')), false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
