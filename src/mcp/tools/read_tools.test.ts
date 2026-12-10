@@ -24,7 +24,7 @@ import { default_associative_policy } from '../../core/recall/associative_recall
 import { project_permission } from '../../core/project/project_world.js';
 import { mcp_runtime } from '../runtime.js';
 import { register_ingest_tool } from './ingest.js';
-import { register_recall_tool } from './recall.js';
+import { recall_k, register_recall_tool } from './recall.js';
 import { register_project_context_tool } from './project_context.js';
 import { register_match_skills_tool } from './match_skills.js';
 import { register_asset_catalog_tool } from './asset_catalog.js';
@@ -261,6 +261,26 @@ const recall_runtime = (runtime = new mcp_runtime({ user_id: 'agent', project_id
     };
     return { runtime, ingest, recall, ingest_steps };
 };
+
+test('recall passes a bounded k so a missing limit cannot rank the whole store', async () => {
+    const { runtime, recall, ingest_steps } = recall_runtime();
+    await ingest_steps(0, 1);
+    const seen: Array<number | undefined> = [];
+    const memory = runtime.memory;
+    const original = memory.recall.bind(memory);
+    memory.recall = (async (query: { k?: number }) => {
+        seen.push(query.k);
+        return original(query as never);
+    }) as typeof memory.recall;
+
+    await recall({ query: 'deploy', mode: 'strict', token_budget: 256 });
+    await recall({ query: 'deploy', mode: 'associative', token_budget: 1024 });
+    await recall({ query: 'deploy', mode: 'strict', token_budget: 8192 });
+
+    assert.deepEqual(seen, [recall_k(256), recall_k(1024), recall_k(8192)]);
+    assert.deepEqual(seen, [8, 16, 32]);
+    await runtime.close();
+});
 
 test('recall returns only the ids and scores of the memories its budgeted context includes', async () => {
     const { runtime, recall, ingest_steps } = recall_runtime();
