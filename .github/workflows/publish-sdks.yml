@@ -61,6 +61,8 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - run: pnpm build
             - run: npm publish --access public --provenance
+              env:
+                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     npm-legacy-bridge:
         if: github.event_name != 'workflow_dispatch' || inputs.target == 'all'
