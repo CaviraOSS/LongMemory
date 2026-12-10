@@ -123,6 +123,8 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
         const memberships = new Set(identity.teams.map((team) => team.team_id));
         return {
             ...permission_context,
+            project_ids: permission_context.project_ids?.filter((id) => id === runtime.resolve_project_id()),
+            source_ids: [],
             user_id: identity.user_id,
             team_ids: permission_context.team_ids?.filter((team_id) => memberships.has(team_id)),
             allow_private: permission_context.allow_private === true && personal ? true : undefined,

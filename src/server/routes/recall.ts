@@ -30,6 +30,7 @@ const narrow_permission = (
     requested: permission_context_input | undefined,
     identity: catalog_identity,
     space: space_descriptor,
+    default_project: string,
 ): permission_context_input | undefined => {
     if (!requested) return undefined;
     if (requested.user_id && requested.user_id !== identity.user_id) {
@@ -37,12 +38,16 @@ const narrow_permission = (
     }
     if (!requested.team_ids) return {
         ...requested,
+        project_ids: requested.project_ids?.filter((id) => id === default_project),
+        source_ids: [],
         user_id: identity.user_id,
         allow_private: requested.allow_private === true && space.id === 'personal' ? true : undefined,
     };
     const memberships = new Set(identity.teams.map((team) => team.team_id));
     return {
         ...requested,
+        project_ids: requested.project_ids?.filter((id) => id === default_project),
+        source_ids: [],
         user_id: identity.user_id,
         team_ids: requested.team_ids.filter((team_id) => memberships.has(team_id)),
         allow_private: requested.allow_private === true && space.id === 'personal' ? true : undefined,
@@ -68,7 +73,7 @@ export const recall_route: route_handler = async ({ body, config, runtime, ident
     const scopes = runtime.read_scopes(requested);
     const permission_for = (space: space_descriptor): permission_context_input | undefined => {
         if (!permission_context) return default_permission(runtime);
-        return config.control_db_path ? narrow_permission(permission_context, identity, space) : permission_context;
+        return config.control_db_path ? narrow_permission(permission_context, identity, space, runtime.resolve_project_id()) : permission_context;
     };
 
     if (scopes === 'all') {
