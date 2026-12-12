@@ -136,6 +136,9 @@ the end of this file for historical context.
   elsewhere in the same response, and `structuredContent` — an unvalidated
   duplicate of `content[].text`, since no tool declares an `outputSchema` — is
   no longer emitted at all (#219).
+- The GitHub connector's `path` filter now matches a directory and what is
+  inside it, instead of every path that starts with the same characters, so
+  `src` no longer lists `src-old/` or `srcmap.json`.
 
 ### Documentation
 
