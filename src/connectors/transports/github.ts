@@ -328,10 +328,16 @@ export class github_transport extends connector_transport {
         const headers = this.headers();
         if (cached?.etag) headers['if-none-match'] = cached.etag;
         const response = await this.request(url, { ...init, headers: { ...headers, ...(init.headers as Record<string, string> | undefined) } }, context);
+        // `|| null` would turn a real 0 (an exhausted quota, or nothing used yet) into "unknown".
+        const header_number = (name: string): number | null => {
+            const raw = response.headers.get(name)?.trim();
+            const value = raw ? Number(raw) : NaN;
+            return Number.isFinite(value) ? value : null;
+        };
         this.rate_limit = {
-            limit: Number(response.headers.get('x-ratelimit-limit')) || null,
-            remaining: Number(response.headers.get('x-ratelimit-remaining')) || null,
-            used: Number(response.headers.get('x-ratelimit-used')) || null,
+            limit: header_number('x-ratelimit-limit'),
+            remaining: header_number('x-ratelimit-remaining'),
+            used: header_number('x-ratelimit-used'),
             reset_at: response.headers.get('x-ratelimit-reset') ? new Date(Number(response.headers.get('x-ratelimit-reset')) * 1_000).toISOString() : null,
             resource: response.headers.get('x-ratelimit-resource'),
         };

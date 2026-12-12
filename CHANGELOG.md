@@ -119,6 +119,9 @@ the end of this file for historical context.
   consume more than the requested token budget on their own.
 - Notes with newline-separated preferences or facts now keep each claim in
   stored summaries without splitting wrapped lines into separate statements.
+- The GitHub connector reported an exhausted quota (`x-ratelimit-remaining: 0`)
+  and a fresh one (`x-ratelimit-used: 0`) as `null` in its `rate_limit`
+  metadata, the same as a missing header. A header value of `0` is now kept.
 - Embedded project-scoped writes. `longmemory_ingest` with a `project_id`,
   `longmemory_remember_decision` and connector imports go through
   `applyImportPlan`, which stored every node without a semantic vector, so
