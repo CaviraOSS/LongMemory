@@ -93,10 +93,11 @@ export class github_transport extends connector_transport {
         if (kinds.has('repository')) items.push(this.repository_item(await this.repository(context)));
         if (kinds.has('file') || kinds.has('directory')) {
             const tree = await this.repository_tree(context);
+            const scope = query.path?.replace(/^\/+|\/+$/g, '') ?? '';
             for (const entry of tree) {
                 if (entry.kind === 'file' && !kinds.has('file')) continue;
                 if (entry.kind === 'directory' && !kinds.has('directory')) continue;
-                if (query.path && !entry.path?.startsWith(query.path.replace(/^\//, ''))) continue;
+                if (scope && entry.path !== scope && !entry.path?.startsWith(`${scope}/`)) continue;
                 if (query.search && !`${entry.path} ${entry.name}`.toLowerCase().includes(query.search.toLowerCase())) continue;
                 items.push(entry);
             }
