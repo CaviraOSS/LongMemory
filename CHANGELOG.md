@@ -56,6 +56,9 @@ the end of this file for historical context.
 
 ### Fixes
 
+- A path parameter of the HTTP API whose percent escape does not decode, such as
+  `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
+  a 500 `internal_error`.
 - Updated dashboard dependencies to address reported vulnerabilities and enabled
   trusted npm publishing with an npm-only manual release option.
 - The dashboard retrieves filtered pages for Memories, activity, and top
