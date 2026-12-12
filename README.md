@@ -549,10 +549,10 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/dontbanmeplz">
-                    <img src="https://avatars.githubusercontent.com/u/59851616?v=4" width="100;" alt="dontbanmeplz"/>
+                <a href="https://github.com/csawicz">
+                    <img src="https://avatars.githubusercontent.com/u/59851616?v=4" width="100;" alt="csawicz"/>
                     <br />
-                    <sub><b>Chis</b></sub>
+                    <sub><b>Chris Sawicz</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -607,17 +607,17 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/suyua9">
-                    <img src="https://avatars.githubusercontent.com/u/273297082?v=4" width="100;" alt="suyua9"/>
-                    <br />
-                    <sub><b>suyua9</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/vincenzopalazzo">
                     <img src="https://avatars.githubusercontent.com/u/17150045?v=4" width="100;" alt="vincenzopalazzo"/>
                     <br />
                     <sub><b>Vincenzo Palazzo</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/fparrav">
+                    <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
+                    <br />
+                    <sub><b>Felipe Parra</b></sub>
                 </a>
             </td>
 		</tr>
@@ -630,10 +630,10 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/fparrav">
-                    <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
+                <a href="https://github.com/suyua9">
+                    <img src="https://avatars.githubusercontent.com/u/273297082?v=4" width="100;" alt="suyua9"/>
                     <br />
-                    <sub><b>Felipe Parra</b></sub>
+                    <sub><b>suyua9</b></sub>
                 </a>
             </td>
             <td align="center">
