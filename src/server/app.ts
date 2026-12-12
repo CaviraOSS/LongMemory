@@ -73,7 +73,13 @@ export type long_memory_app = {
 const exact = (path: string) => (input: string) => input === path ? {} : null;
 const identified = (base: string) => (input: string) => {
     const match = input.match(new RegExp(`^${base}/([^/]+)$`));
-    return match ? { id: decodeURIComponent(match[1]) } : null;
+    if (!match) return null;
+    try {
+        return { id: decodeURIComponent(match[1]) };
+    } catch {
+        // An escape that does not decode, such as %E0%A4%A, is the caller's mistake, not a server fault.
+        throw new api_error(400, 'validation_error', 'Path parameter is not valid percent-encoding');
+    }
 };
 
 const routes: route[] = [
