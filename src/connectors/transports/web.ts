@@ -17,7 +17,15 @@ import { connector_transport, type connector_transport_options } from './base.js
 import { extract_text } from './extractors/file_analysis.js';
 import type { source_capability, source_context, source_document, source_item, source_page, source_query } from './types.js';
 
-const decode = (value: string) => value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&(amp|lt|gt|quot);/g, (entity) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' })[entity] ?? entity).trim();
+const named_entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** One XML character or entity reference, or the reference unchanged when it is unknown or out of range. */
+const decode_entity = (entity: string, name: string) => {
+    if (name[0] !== '#') return named_entities[name] ?? entity;
+    const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
+    return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+};
+// One left-to-right pass, so an escaped reference such as &amp;lt; decodes once, to &lt;.
+const decode = (value: string) => value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]+);/g, decode_entity).trim();
 const tag = (xml: string, name: string) => decode(xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${name}>`, 'i'))?.[1] ?? '');
 
 export type web_transport_options = connector_transport_options & { urls: string[]; id?: string; display_name?: string; headers?: Record<string, string> };
