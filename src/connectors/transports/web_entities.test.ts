@@ -15,6 +15,13 @@ test('feed titles decode numeric references and &apos;', async () => {
     assert.equal(page.items[0].name, "It's here \u2014 'v2' \u2764");
 });
 
+test('zero-padded references decode, and an overlong one is kept', async () => {
+    const page = await feed(`<rss><channel>
+        <item><title>It&#000000039;s &#x00000027;ok&#x0000000000027; &#99999999999999999999;</title><link>https://blog.example.test/c</link></item>
+    </channel></rss>`).list({});
+    assert.equal(page.items[0].name, "It's 'ok' &#99999999999999999999;");
+});
+
 test('an escaped reference is decoded once, and malformed or unknown ones are kept', async () => {
     const page = await feed(`<rss><channel>
         <item><title>&amp;lt;b&amp;gt; &amp;#039; &#; &#xZZ; &#0; &#1114112; &nbsp;</title><link>https://blog.example.test/b</link></item>
