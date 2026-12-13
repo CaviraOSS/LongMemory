@@ -56,6 +56,9 @@ the end of this file for historical context.
 
 ### Fixes
 
+- RSS, Atom and sitemap connectors decode numeric character references
+  (`&#039;`, `&#x2014;`) and `&apos;` in titles, links and summaries, which were
+  shown as written.
 - A path parameter of the HTTP API whose percent escape does not decode, such as
   `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
   a 500 `internal_error`.
