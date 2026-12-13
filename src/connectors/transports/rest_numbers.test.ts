@@ -25,6 +25,12 @@ test('a missing or unreadable total and size are still unknown', async () => {
     assert.deepEqual(page.items.map((item) => item.size), [null, null, null]);
 });
 
+test('a boolean, array or object total and size are unknown, not 0', async () => {
+    const page = await transport({ data: [{ id: 'a', bytes: false }, { id: 'b', bytes: [] }, { id: 'c', bytes: {} }], meta: { total: false } }).list({});
+    assert.equal(page.total, null);
+    assert.deepEqual(page.items.map((item) => item.size), [null, null, null]);
+});
+
 test('positive totals and sizes are read as numbers', async () => {
     const page = await transport({ data: [{ id: 'a', bytes: '2048' }], meta: { total: 42 } }).list({});
     assert.equal(page.total, 42);

@@ -60,7 +60,8 @@ const at = (value: unknown, path: string | undefined): any => {
 const number_at = (value: unknown, path: string | undefined): number | null => {
     if (!path) return null;
     const found = at(value, path);
-    if (found === undefined || found === null || (typeof found === 'string' && !found.trim())) return null;
+    // Only a JSON number or a numeric string counts: Number(false) and Number([]) are 0 too.
+    if (typeof found !== 'number' && (typeof found !== 'string' || !found.trim())) return null;
     const number = Number(found);
     return Number.isFinite(number) ? number : null;
 };
