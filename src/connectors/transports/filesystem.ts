@@ -13,7 +13,7 @@
  */
 
 
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath, stat as follow_stat } from 'node:fs/promises';
 import { basename, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connector_transport, type connector_transport_options, connector_transport_error } from './base.js';
@@ -53,7 +53,7 @@ export class filesystem_transport extends connector_transport {
         const items: source_item[] = [];
         const limit = Math.max(1, query.limit ?? 10_000);
         const start = query.path ? this.safe_path(query.path) : this.root;
-        const walk = async (directory: string): Promise<void> => {
+        const walk = async (directory: string, ancestors: Set<string>): Promise<void> => {
             if (items.length >= limit) return;
             context.signal?.throwIfAborted();
             const entries = await readdir(directory, { withFileTypes: true });
@@ -62,12 +62,18 @@ export class filesystem_transport extends connector_transport {
                 const path = relative(this.root, full).split(sep).join('/');
                 if (this.ignore.some((pattern) => pattern.test(path))) continue;
                 if (entry.isSymbolicLink() && !this.follow_symlinks) continue;
-                if (entry.isDirectory()) {
-                    await walk(full);
+                // A followed link takes the type of its target; a broken link is skipped.
+                const kind = entry.isSymbolicLink() ? await follow_stat(full).catch(() => null) : entry;
+                if (!kind) continue;
+                if (kind.isDirectory()) {
+                    const real = await realpath(full);
+                    // A link back to an enclosing directory would recurse forever.
+                    if (ancestors.has(real)) continue;
+                    await walk(full, new Set(ancestors).add(real));
                     continue;
                 }
-                if (!entry.isFile() || items.length >= limit) continue;
-                const stat = await lstat(full);
+                if (!kind.isFile() || items.length >= limit) continue;
+                const stat = await this.stat_path(full);
                 if (stat.size > this.max_file_bytes) continue;
                 if (query.search && !path.toLowerCase().includes(query.search.toLowerCase())) continue;
                 items.push({
@@ -86,13 +92,13 @@ export class filesystem_transport extends connector_transport {
                 });
             }
         };
-        await walk(start);
+        await walk(start, new Set([await realpath(start)]));
         return { items, next_cursor: null, total: items.length, metadata: { root: this.root } };
     }
 
     protected async fetch_item(item_id: string): Promise<source_document> {
         const path = this.safe_path(item_id);
-        const stat = await lstat(path);
+        const stat = await this.stat_path(path);
         if (!stat.isFile()) throw new connector_transport_error('not_file', `not a file: ${item_id}`, this.id);
         if (stat.size > this.max_file_bytes) throw new connector_transport_error('file_too_large', `file exceeds ${this.max_file_bytes} bytes: ${item_id}`, this.id);
         const data = await readFile(path);
@@ -112,6 +118,10 @@ export class filesystem_transport extends connector_transport {
             metadata: { mode: stat.mode, inode: stat.ino },
         };
         return { item, text: extracted.text, data, analysis: extracted.analysis, metadata: { absolute_path: path } };
+    }
+
+    private stat_path(path: string) {
+        return this.follow_symlinks ? follow_stat(path) : lstat(path);
     }
 
     private safe_path(path: string): string {
