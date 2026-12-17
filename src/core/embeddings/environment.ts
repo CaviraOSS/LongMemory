@@ -19,6 +19,10 @@ import { create_embedding_stack } from './stack.js';
 const providers = new Set<embedding_provider_name>(['openai', 'gemini', 'nvidia', 'aws', 'ollama', 'local', 'siray', 'synthetic']);
 const tiers = new Set<embedding_tier>(['fast', 'smart', 'deep', 'hybrid']);
 const value = (env: NodeJS.ProcessEnv, ...keys: string[]) => keys.map((key) => env[key]?.trim()).find(Boolean);
+const explicit_value = (env: NodeJS.ProcessEnv, ...keys: string[]) => {
+    const key = keys.find((candidate) => env[candidate] !== undefined);
+    return key === undefined ? undefined : env[key]?.trim();
+};
 const number_value = (env: NodeJS.ProcessEnv, keys: string[], fallback: number, min = 0) => {
     const raw = value(env, ...keys);
     if (!raw) return fallback;
@@ -33,11 +37,12 @@ const provider = (name: string | undefined, fallback: embedding_provider_name): 
     return normalized as embedding_provider_name;
 };
 // Providers tried after the primary one fails, in order. Unset means `synthetic`; `none`
-// means no fallback, so a provider outage fails the call instead of storing a hash vector.
-// Empty entries, such as one left by a trailing comma, name no provider.
+// or an explicit empty value means no fallback, so a provider outage fails the call instead
+// of storing a hash vector. Empty entries, such as one left by a trailing comma, name no provider.
 const fallback_providers = (raw: string | undefined): embedding_provider_name[] => {
-    const names = (raw ?? '').split(',').map((name) => name.trim()).filter(Boolean);
-    if (names.length === 0) return ['synthetic'];
+    if (raw === undefined) return ['synthetic'];
+    const names = raw.split(',').map((name) => name.trim()).filter(Boolean);
+    if (names.length === 0) return [];
     if (names.length === 1 && names[0].toLowerCase() === 'none') return [];
     return names.map((name) => provider(name, 'synthetic'));
 };
@@ -51,7 +56,7 @@ export function load_embedding_environment(env: NodeJS.ProcessEnv = process.env)
     const default_dimension = selected === 'nvidia' ? 2048 : tier === 'smart' ? 384 : tier === 'deep' ? 1536 : 256;
     return {
         provider: provider(selected, 'synthetic'),
-        fallback: fallback_providers(value(env, 'LONGMEMORY_EMBEDDING_FALLBACK', 'OM_EMBEDDING_FALLBACK')),
+        fallback: fallback_providers(explicit_value(env, 'LONGMEMORY_EMBEDDING_FALLBACK', 'OM_EMBEDDING_FALLBACK')),
         tier,
         dimension: number_value(env, ['LONGMEMORY_EMBEDDING_DIMENSION', 'OM_VEC_DIM', 'OM_MAX_VECTOR_DIM'], default_dimension, 1),
         timeout_ms: number_value(env, ['LONGMEMORY_EMBEDDING_TIMEOUT_MS', 'OM_EMBED_TIMEOUT_MS'], 30_000, 1),
