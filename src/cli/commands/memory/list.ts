@@ -1,7 +1,7 @@
 /*
 *      __                      __  ___
 *     / /   ____  ____  ____ _/  |/  /__  ____ ___  ____  _______  __
-*    / /   / __ \/ __ \/ __ `/ /|_/ / _ \/ __ `__ \/ __ \/ ___/ / / /
+*    / /   / __ \/ __ \/ __ `/ /|_/ / _ \/ __ `__ `/ /|_/ / _ \/ __ `__ \/ ___/ / / /
 *   / /___/ /_/ / / / / /_/ / /  / /  __/ / / / / / /_/ / /  / /_/ /
 *  /_____/\____/_/ /_/\__, /_/  /_/\___/_/ /_/ /_/\____/_/   \__, /
                      /____/                                 /____/
@@ -22,12 +22,13 @@ import { memory_summary } from './summary.js';
 import { resolve_project_scope } from '../../context/project_scope.js';
 
 export const memory_list_command: cli_command = async (context) => {
-    command_flags(context, ['limit', 'status', 'world', 'at']);
+    command_flags(context, ['limit', 'status', 'type', 'world', 'at']);
     const limit = number_flag(context, 'limit', 50) as number;
     if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) throw new cli_error('validation_error', '--limit must be an integer between 1 and 1000', exit_codes.validation);
     const status = flag(context, 'status');
     const valid_statuses = ['active', 'superseded', 'contradicted', 'expired', 'draft'];
     if (status && !valid_statuses.includes(status)) throw new cli_error('validation_error', `--status must be one of ${valid_statuses.join(', ')}`, exit_codes.validation);
+    const type = flag(context, 'type');
     const result = await with_read_memory(context, async (memory) => {
         const scope = await resolve_project_scope(memory, context.project_id);
         const recalled = await memory.recall({
@@ -37,7 +38,7 @@ export const memory_list_command: cli_command = async (context) => {
         const entries = 'timeline' in recalled ? recalled.timeline.entries : [];
         const memories = entries
             .map((entry) => entry.node)
-            .filter((node) => !status || node.state.status === status)
+            .filter((node) => (!status || node.state.status === status) && (!type || (typeof node.metadata.memory_type === 'string' && node.metadata.memory_type === type)))
             .sort((left, right) => right.temporal.observed_at - left.temporal.observed_at || left.id.localeCompare(right.id))
             .slice(0, limit)
             .map(memory_summary);
