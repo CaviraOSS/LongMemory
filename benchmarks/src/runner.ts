@@ -92,6 +92,7 @@ const make_manifest = (
         ollama: embedding.ollama_model,
         aws: embedding.aws_model,
         siray: embedding.siray_model,
+        assetfeed: embedding.assetfeed_model,
         local: embedding.local_model,
         synthetic: "deterministic-hash",
     } as Record<string, string>)[embedding.provider] : null;

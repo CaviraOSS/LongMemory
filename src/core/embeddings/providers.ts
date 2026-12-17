@@ -124,6 +124,44 @@ export class siray_embedding_provider extends remote_provider {
     }
 }
 
+export class assetfeed_embedding_provider extends remote_provider {
+    readonly name = 'assetfeed';
+    private static readonly batch_limit = 64;
+
+    async embed(text: string, context: embedding_context = {}): Promise<number[]> {
+        return (await this.embed_many([text], context))[0];
+    }
+
+    async embed_many(texts: string[], context: embedding_context = {}): Promise<number[][]> {
+        if (!texts.length) return [];
+        if (!this.config.assetfeed_api_key) throw new Error('AssetFeed embeddings require ASSETFEED_API_KEY');
+        const url = `${this.config.assetfeed_base_url.replace(/\/+$/, '')}/embeddings`;
+        // The API serves 256, 512 or 1024 dimensions; normalize_embedding_vector resizes to the configured dimension.
+        const dimensions = [256, 512, 1024].find((value) => value >= this.dimension) ?? 1024;
+        const vectors: number[][] = [];
+        for (let start = 0; start < texts.length; start += assetfeed_embedding_provider.batch_limit) {
+            const input = texts.slice(start, start + assetfeed_embedding_provider.batch_limit);
+            const payload = await this.request(url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${this.config.assetfeed_api_key}` },
+                body: JSON.stringify({ model: this.config.assetfeed_model, input, dimensions, encoding_format: 'float', input_type: context.purpose === 'query' ? 'query' : 'document' }),
+            });
+            const rows: Array<{ index?: unknown; embedding?: unknown }> = Array.isArray(payload?.data) ? [...payload.data] : [];
+            if (rows.length !== input.length) throw new Error(`AssetFeed returned ${rows.length} embeddings for ${input.length} inputs`);
+            const ordered = new Array<number[]>(input.length);
+            for (const row of rows) {
+                const index = row?.index;
+                if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= input.length || ordered[index]) {
+                    throw new Error('AssetFeed returned invalid or duplicate embedding indexes');
+                }
+                ordered[index] = normalize_embedding_vector(row.embedding, this.dimension);
+            }
+            vectors.push(...ordered);
+        }
+        return vectors;
+    }
+}
+
 export class gemini_embedding_provider extends remote_provider {
     readonly name = 'gemini';
     private static readonly batch_limit = 100;
@@ -268,6 +306,7 @@ export function create_named_embedding_provider(name: embedding_provider_name, c
     if (name === 'ollama') return new ollama_embedding_provider(config, dependencies);
     if (name === 'aws') return new aws_bedrock_embedding_provider(config, dependencies);
     if (name === 'local') return new local_http_embedding_provider(config, dependencies);
+    if (name === 'assetfeed') return new assetfeed_embedding_provider(config, dependencies);
     if (name === 'siray') return new siray_embedding_provider(config, dependencies);
     return new synthetic_embedding_provider(config.dimension);
 }
