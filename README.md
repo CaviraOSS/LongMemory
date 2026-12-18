@@ -384,6 +384,11 @@ Finite commands emit stable JSON outside a TTY or when `--json` is supplied. The
 
 The Next.js dashboard provides health, memory browsing, ingestion, search, project selection, activity, decay, settings, timelines, and memory-aware chat through a same-origin API proxy.
 
+The dashboard chat retrieves relevant memories and assembles responses locally using
+heuristics. It does not call a chat LLM; configuring an embedding provider may
+change which memories are retrieved, but does not turn the chat into a
+model-generated answer.
+
 ```bash
 pnpm --dir dashboard build
 pnpm --dir dashboard start
