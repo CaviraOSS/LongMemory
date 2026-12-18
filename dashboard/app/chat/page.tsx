@@ -123,7 +123,7 @@ export default function ChatPage() {
             console.error("Error processing message:", error)
             const errorMessage: ChatMessage = {
                 role: "assistant",
-                content: "I encountered an error while processing your message. Please make sure the LongMemory backend is running on port 8080.",
+                content: "I could not retrieve your memories. Check that the LongMemory backend is running on port 7331.",
                 timestamp: Date.now()
             }
             setMessages(prev => [...prev, errorMessage])
@@ -206,12 +206,13 @@ export default function ChatPage() {
                                     </svg>
                                 </button>
                             </div>
+                            <p className="mt-2 text-xs text-stone-400">Answers are assembled locally from retrieved memories; no chat model is called.</p>
                         </div>
                     </div>
                 </div>
 
                 { }
-                <div className="hidden lg:block">
+                <div className="hidden lg:block"
                     <div className="sticky top-6 h-[calc(100vh-8rem)] flex flex-col">
                         <div className="mb-5">
                             <div className="rounded-2xl bg-stone-950/80 border border-zinc-900 px-4 py-3 flex items-center justify-between">
