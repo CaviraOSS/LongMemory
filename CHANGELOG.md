@@ -56,6 +56,7 @@ the end of this file for historical context.
 ### AssetFeed embeddings
 
 - Added an `assetfeed` embedding provider (`ASSETFEED_API_KEY`) that batches up to 64 inputs per request and sends query/document input types.
+
 ### Dashboard documentation
 
 - Clarified that dashboard chat assembles answers locally from retrieved memories
