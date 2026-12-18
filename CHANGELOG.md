@@ -20,6 +20,11 @@ the end of this file for historical context.
 
 ## [Unreleased]
 
+### Dashboard documentation
+
+- Clarified that dashboard chat assembles answers locally from retrieved memories
+  without calling a chat LLM, and corrected its backend error message to port 7331.
+
 ### Python SDK and package registry migration
 
 - Added `packages/longmemory-py`, a zero-runtime-dependency Python HTTP client
