@@ -212,7 +212,7 @@ export default function ChatPage() {
                 </div>
 
                 { }
-                <div className="hidden lg:block"
+                <div className="hidden lg:block">
                     <div className="sticky top-6 h-[calc(100vh-8rem)] flex flex-col">
                         <div className="mb-5">
                             <div className="rounded-2xl bg-stone-950/80 border border-zinc-900 px-4 py-3 flex items-center justify-between">
