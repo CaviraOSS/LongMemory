@@ -56,6 +56,8 @@ the end of this file for historical context.
 
 ### Fixes
 
+- Fixed GitHub file and directory listings repeating the first page when
+  callers followed the cursor through a filtered repository tree.
 - A path parameter of the HTTP API whose percent escape does not decode, such as
   `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
   a 500 `internal_error`.
