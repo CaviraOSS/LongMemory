@@ -195,6 +195,8 @@ PDF and email remain explicit mock/design connectors until page extraction and m
 
 ## GitHub mapping
 
+For file and folder listings, `github.listSources({ kinds: ['file'], limit: 50, cursor: '50' })` skips the first 50 matching files. Use a fixed ref to keep the tree stable between pages. GitHub REST endpoints such as issues use page numbers instead.
+
 The GitHub connector owns a deep GitHub transport internally:
 
 - Repository becomes a project world.

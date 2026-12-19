@@ -108,16 +108,19 @@ export class github_transport extends connector_transport {
             ['commit', 'commits'],
             ['release', 'releases'],
         ];
-        for (const [kind, endpoint] of paged_kinds) {
-            if (!kinds.has(kind)) continue;
+        const endpoints = paged_kinds.filter(([kind]) => kinds.has(kind));
+        for (const [kind, endpoint] of endpoints) {
             const page = await this.list_endpoint(kind, endpoint, query, context);
             items.push(...page.items);
             next_cursor = page.next_cursor ?? next_cursor;
         }
-        const limit = Math.max(1, query.limit ?? (items.length || 1));
+        // Tree listings use an offset after filtering. REST endpoints already use the cursor as a page number.
+        const cursor = endpoints.length ? 0 : Number(query.cursor);
+        const offset = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
+        const end = offset + Math.max(1, query.limit ?? (items.length || 1));
         return {
-            items: items.slice(0, limit),
-            next_cursor: items.length > limit ? String(limit) : next_cursor,
+            items: items.slice(offset, end),
+            next_cursor: items.length > end ? String(end) : next_cursor,
             total: items.length,
             metadata: { owner: this.owner, repo: this.repo, ref: this.ref, rate_limit: this.rate_limit },
         };
