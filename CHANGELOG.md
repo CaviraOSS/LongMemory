@@ -31,9 +31,6 @@ the end of this file for historical context.
   for an unrelated claim to pass strict and world-grounded recall.
 - The Docker image builds again. The Dockerfile now copies `tsconfig.build.json`,
   which `pnpm build` has needed since 2.1.5.
-
-### Fixes
-
 - GitHub sync stores later changes to an issue, pull request, release or
   repository. An edited body was reported as unchanged, and a new comment or
   a changed open issue count failed with "refusing identity or scope change"
@@ -130,6 +127,11 @@ architecture, performance, and test audit.
   release package checks, dependency audits, benchmark gates, container smoke
   checks, and regression tests across core, server, MCP, connectors, project,
   CLI, dashboard, and SDK integration surfaces.
+
+### Fixes
+
+- Fixed GitHub file and directory listings repeating the first page. Invalid
+  offsets and ambiguous mixed listing cursors now raise `invalid_cursor`.
 
 ## [2.1.4] - 2026-12-22
 

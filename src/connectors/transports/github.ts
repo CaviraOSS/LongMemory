@@ -91,10 +91,27 @@ export class github_transport extends connector_transport {
 
     protected async list_items(query: source_query, context: source_context): Promise<source_page> {
         const kinds = new Set<source_item_kind>(query.kinds?.length ? query.kinds : ['file']);
+        const paged_kinds: Array<[source_item_kind, string]> = [
+            ['issue', 'issues'],
+            ['pull_request', 'pulls'],
+            ['commit', 'commits'],
+            ['release', 'releases'],
+        ];
+        const endpoints = paged_kinds.filter(([kind]) => kinds.has(kind));
+        const has_tree = kinds.has('file') || kinds.has('directory');
+        const mixed = endpoints.length > 0 && (has_tree || kinds.has('repository'));
+        // A tree offset cannot also select a GitHub REST page. Keep unpaged snapshots available.
+        if (mixed && query.cursor != null) {
+            throw new connector_transport_error('invalid_cursor', 'Page GitHub tree and REST listings separately', this.id);
+        }
+        const offset = endpoints.length ? 0 : Number(query.cursor ?? 0);
+        if (!endpoints.length && query.cursor != null && (!/^\d+$/.test(query.cursor) || !Number.isSafeInteger(offset))) {
+            throw new connector_transport_error('invalid_cursor', 'Expected a non-negative safe integer offset', this.id);
+        }
         const items: source_item[] = [];
         let next_cursor: string | null = null;
         if (kinds.has('repository')) items.push(this.repository_item(await this.repository(context)));
-        if (kinds.has('file') || kinds.has('directory')) {
+        if (has_tree) {
             const tree = await this.repository_tree(context);
             const scope = query.path?.replace(/^\/+|\/+$/g, '') ?? '';
             for (const entry of tree) {
@@ -105,29 +122,15 @@ export class github_transport extends connector_transport {
                 items.push(entry);
             }
         }
-        const paged_kinds: Array<[source_item_kind, string]> = [
-            ['issue', 'issues'],
-            ['pull_request', 'pulls'],
-            ['commit', 'commits'],
-            ['release', 'releases'],
-        ];
-        for (const [kind, endpoint] of paged_kinds) {
-            if (!kinds.has(kind)) continue;
+        for (const [kind, endpoint] of endpoints) {
             const page = await this.list_endpoint(kind, endpoint, query, context);
             items.push(...page.items);
             next_cursor = page.next_cursor ?? next_cursor;
         }
-        const limit = Math.max(1, query.limit ?? (items.length || 1));
-        // Repository trees are fetched as one snapshot; unlike issue endpoints their
-        // cursor is an offset into that snapshot. Sync lists one kind at a time.
-        if (kinds.size === 1 && (kinds.has('file') || kinds.has('directory'))) {
-            const offset = Number(query.cursor ?? 0);
-            if (!Number.isSafeInteger(offset) || offset < 0) throw new connector_transport_error('invalid_cursor', 'invalid GitHub tree cursor', this.id);
-            return { items: items.slice(offset, offset + limit), next_cursor: offset + limit < items.length ? String(offset + limit) : null, total: items.length, metadata: { owner: this.owner, repo: this.repo, ref: this.ref, rate_limit: this.rate_limit } };
-        }
+        const end = offset + Math.max(1, query.limit ?? (items.length || 1));
         return {
-            items: items.slice(0, limit),
-            next_cursor: items.length > limit ? String(limit) : next_cursor,
+            items: items.slice(offset, end),
+            next_cursor: mixed ? null : items.length > end ? String(end) : next_cursor,
             total: items.length,
             metadata: { owner: this.owner, repo: this.repo, ref: this.ref, rate_limit: this.rate_limit },
         };
