@@ -842,14 +842,21 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/chiragroy2007">
+                    <img src="https://avatars.githubusercontent.com/u/150446481?v=4" width="100;" alt="chiragroy2007"/>
+                    <br />
+                    <sub><b>Chirag</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
                 <a href="https://github.com/ammesonb">
                     <img src="https://avatars.githubusercontent.com/u/2522710?v=4" width="100;" alt="ammesonb"/>
                     <br />
                     <sub><b>Brett Ammeson</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/auto-pr-bot">
                     <img src="https://avatars.githubusercontent.com/u/245575329?v=4" width="100;" alt="auto-pr-bot"/>
