@@ -13,7 +13,7 @@
 */
 
 
-import { lstat, readFile, readdir, realpath, stat as stat_path } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath, stat as follow_stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -70,7 +70,6 @@ export class filesystem_transport extends connector_transport {
         const offset = query.cursor === undefined || query.cursor === null ? 0 : Number(query.cursor);
         if (!Number.isSafeInteger(offset) || offset < 0) throw new connector_transport_error('invalid_cursor', 'filesystem cursor must be a non-negative integer', this.id);
         let matched = 0;
-        const visited = new Set<string>();
         const start = query.path ? resolve_within_root(this.root, query.path, this.id) : this.root;
         try {
             await real_path_within_root(this.real_root, start, this.id);
@@ -78,12 +77,10 @@ export class filesystem_transport extends connector_transport {
             if (error instanceof connector_transport_error) throw error;
             throw new connector_transport_error('not_file', `filesystem path is unavailable: ${query.path}`, this.id);
         }
-        const walk = async (directory: string): Promise<void> => {
+        const walk = async (directory: string, ancestors: Set<string>): Promise<void> => {
             if (items.length > limit) return;
             context.signal?.throwIfAborted();
-            const real_directory = await real_path_within_root(this.real_root, directory, this.id);
-            if (visited.has(real_directory)) return;
-            visited.add(real_directory);
+            await real_path_within_root(this.real_root, directory, this.id);
             const entries = await readdir(directory, { withFileTypes: true });
             for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
                 context.signal?.throwIfAborted();
@@ -92,38 +89,25 @@ export class filesystem_transport extends connector_transport {
                 const path = relative(this.root, full).split(sep).join('/');
                 if (this.ignore.some((pattern) => pattern.test(path))) continue;
                 if (entry.isSymbolicLink() && !this.follow_symlinks) continue;
-                let is_directory = entry.isDirectory();
-                let is_file = entry.isFile();
+                // A followed link takes the type of its target; a broken link is skipped.
+                const kind = entry.isSymbolicLink() ? await follow_stat(full).catch(() => null) : entry;
+                if (!kind) continue;
                 if (entry.isSymbolicLink()) {
-                    let link_stat;
                     try {
-                        link_stat = await stat_path(full);
+                        await real_path_within_root(this.real_root, full, this.id);
                     } catch {
                         continue;
                     }
-                    is_directory = link_stat.isDirectory();
-                    is_file = link_stat.isFile();
-                    if (!is_directory && !is_file) continue;
                 }
-                if (is_directory) {
-                    if (entry.isSymbolicLink()) {
-                        try {
-                            await real_path_within_root(this.real_root, full, this.id);
-                        } catch {
-                            continue;
-                        }
-                    }
-                    await walk(full);
+                if (kind.isDirectory()) {
+                    const real = await realpath(full).catch(() => null);
+                    if (!real || ancestors.has(real)) continue;
+                    await walk(full, new Set(ancestors).add(real));
                     continue;
                 }
-                if (!is_file) continue;
-                let stat;
-                try {
-                    stat = await stat_path(full);
-                } catch {
-                    continue;
-                }
-                if (!stat.isFile() || stat.size > this.max_file_bytes) continue;
+                if (!kind.isFile() || items.length > limit) continue;
+                const stat = await this.stat_path(full).catch(() => null);
+                if (!stat || !stat.isFile() || stat.size > this.max_file_bytes) continue;
                 if (query.search && !path.toLowerCase().includes(query.search.toLowerCase())) continue;
                 if (entry.isSymbolicLink()) {
                     try {
@@ -151,7 +135,7 @@ export class filesystem_transport extends connector_transport {
                 });
             }
         };
-        await walk(start);
+        await walk(start, new Set([await realpath(start)]));
         const more = items.length > limit;
         return { items: items.slice(0, limit), next_cursor: more ? String(offset + limit) : null, total: more ? null : offset + items.length, metadata: { root: this.root } };
     }
@@ -172,7 +156,7 @@ export class filesystem_transport extends connector_transport {
         }
         let stat;
         try {
-            stat = await stat_path(path);
+            stat = await this.stat_path(path);
         } catch {
             throw new connector_transport_error('not_file', `not a file: ${item_id}`, this.id);
         }
@@ -198,6 +182,10 @@ export class filesystem_transport extends connector_transport {
             metadata: { mode: stat.mode, inode: stat.ino },
         };
         return { item, text: extracted.text, data, analysis: extracted.analysis, metadata: { absolute_path: path } };
+    }
+
+    private stat_path(path: string) {
+        return this.follow_symlinks ? follow_stat(path) : lstat(path);
     }
 
     private safe_path(path: string): string {

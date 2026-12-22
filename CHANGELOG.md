@@ -62,6 +62,8 @@ architecture, performance, and test audit.
   checks, and regression tests across core, server, MCP, connectors, project,
   CLI, dashboard, and SDK integration surfaces.
 
+## [2.1.4] - 2026-12-22
+
 ### Security
 
 - Cleared every reported dependency advisory (`pnpm audit`: 153 → 0, and
@@ -94,6 +96,15 @@ architecture, performance, and test audit.
     require an API key.
   - The HTTP server rejects unexpected `Host` headers on loopback binds and
     cross-site `Origin` headers unless the origin is configured.
+
+### AssetFeed embeddings
+
+- Added an `assetfeed` embedding provider (`ASSETFEED_API_KEY`) that batches up to 64 inputs per request and sends query/document input types.
+
+### Dashboard documentation
+
+- Clarified that dashboard chat assembles answers locally from retrieved memories
+  without calling a chat LLM, and corrected its backend error message to port 7331.
 
 ### Python SDK and package registry migration
 
@@ -131,6 +142,16 @@ architecture, performance, and test audit.
 
 ### Fixes
 
+- The filesystem connector's `follow_symlinks` option follows symbolic links:
+  linked files are listed and fetched, linked directories are walked, and a
+  link back to an enclosing directory is skipped. Before, every link was
+  skipped even with the option on.
+- RSS, Atom and sitemap connectors decode numeric character references
+  (`&#039;`, `&#x2014;`) and `&apos;` in titles, links and summaries, which were
+  shown as written.
+- A REST connector that reads a total (`total_path`) or item size (`fields.size`)
+  of 0 reports 0 instead of null, so an empty collection or a zero-byte item is
+  no longer shown as unknown.
 - A path parameter of the HTTP API whose percent escape does not decode, such as
   `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
   a 500 `internal_error`.

@@ -50,6 +50,9 @@ jobs:
                   tags: longmemory:verify
                   cache-from: type=gha
                   cache-to: type=gha,mode=max
-            - run: docker compose config --quiet
+            - name: Validate Compose configuration
+              run: docker compose config --quiet
+              env:
+                  LONGMEMORY_API_KEY: ci-compose-validation-only
             - name: Smoke test fresh and legacy-schema volumes (health, auth, recall, MCP)
               run: bash tools/docker-smoke.sh longmemory:verify
