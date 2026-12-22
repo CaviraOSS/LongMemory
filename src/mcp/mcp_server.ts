@@ -50,7 +50,7 @@ import { register_who_am_i_tool } from './tools/who_am_i.js';
 import { register_list_spaces_tool } from './tools/list_spaces.js';
 
 export const mcp_server_name = 'longmemory-hydrograph';
-export const mcp_server_version = '0.0.0-phase.27';
+export const mcp_server_version = '2.1.5';
 
 export type mcp_server_config = mcp_runtime_config & { runtime?: mcp_runtime };
 export type longmemory_mcp = { server: mcp_server_sdk; runtime: mcp_runtime };
@@ -80,23 +80,30 @@ export function create_longmemory_mcp(config: mcp_server_config = {}): longmemor
     for (const [name, register] of Object.entries(tools)) {
         if (runtime.access.allowed_tools.has(name as keyof typeof tools)) register(server, runtime);
     }
-    register_projects_resource(server, runtime);
-    register_project_summary_resource(server, runtime);
-    register_project_context_resource(server, runtime);
-    register_decisions_resource(server, runtime);
-    register_tasks_resource(server, runtime);
-    register_skills_resource(server, runtime);
-    register_assets_resources(server, runtime);
-    register_agent_manifest_resource(server, runtime);
-    register_conflicts_resource(server, runtime);
-    register_entity_resource(server, runtime);
-    register_world_resource(server, runtime);
-    register_memory_resource(server, runtime);
-    register_before_coding_prompt(server);
-    register_after_coding_prompt(server);
-    register_debug_session_prompt(server);
-    register_project_handoff_prompt(server);
-    register_architecture_context_prompt(server);
+    const allows = (name: keyof typeof tools) => runtime.access.allowed_tools.has(name);
+    // Restricted allowlists also gate resources and prompts: each read surface follows the tool
+    // that serves the same data, so a narrow configuration does not expose it through resources.
+    if (allows('longmemory_project_context')) {
+        register_projects_resource(server, runtime);
+        register_project_summary_resource(server, runtime);
+        register_project_context_resource(server, runtime);
+        register_decisions_resource(server, runtime);
+        register_tasks_resource(server, runtime);
+        register_agent_manifest_resource(server, runtime);
+        register_before_coding_prompt(server);
+        register_debug_session_prompt(server);
+        register_project_handoff_prompt(server);
+        register_architecture_context_prompt(server);
+    }
+    if (allows('longmemory_match_skills')) register_skills_resource(server, runtime);
+    if (allows('longmemory_asset_catalog')) register_assets_resources(server, runtime);
+    if (allows('longmemory_report_conflicts')) register_conflicts_resource(server, runtime);
+    if (allows('longmemory_explain')) {
+        register_entity_resource(server, runtime);
+        register_world_resource(server, runtime);
+        register_memory_resource(server, runtime);
+    }
+    if (allows('longmemory_update_task_state')) register_after_coding_prompt(server);
     return { server, runtime };
 }
 

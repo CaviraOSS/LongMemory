@@ -34,6 +34,7 @@ export type working_memory_checkpoint = {
 export class WorkingMemory {
     private entries: WorkingMemoryEntry[] = [];
     private sequence = 0;
+    private readonly checkpoints = new Set<working_memory_checkpoint>();
 
     constructor(readonly capacity = 128) {
         if (!Number.isInteger(capacity) || capacity <= 0) throw new Error('working memory capacity must be positive');
@@ -59,10 +60,17 @@ export class WorkingMemory {
     }
 
     checkpoint(): working_memory_checkpoint {
-        return { sequence: this.sequence, entries: this.entries.slice() };
+        const checkpoint = { sequence: this.sequence, entries: this.entries.slice() };
+        this.checkpoints.add(checkpoint);
+        return checkpoint;
+    }
+
+    commit(checkpoint: working_memory_checkpoint): void {
+        if (!this.checkpoints.delete(checkpoint)) throw new Error('WorkingMemory: unknown checkpoint');
     }
 
     rollback(checkpoint: working_memory_checkpoint): void {
+        if (!this.checkpoints.delete(checkpoint)) throw new Error('WorkingMemory: unknown checkpoint');
         this.sequence = checkpoint.sequence;
         this.entries = checkpoint.entries.slice();
     }

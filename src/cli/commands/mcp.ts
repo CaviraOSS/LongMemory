@@ -28,7 +28,7 @@ export const local_mcp_config = (context: cli_context, space: string | null) => 
     db_path: context.db_path,
     project_id: context.project_id,
     user_id: context.user_id,
-    tenant_id: context.env.LONGMEMORY_TENANT_ID?.trim() || 'default',
+    tenant_id: context.tenant_id,
     read_only: has(context, 'read-only'),
     audit_path: flag(context, 'audit') ?? `${context.db_path}.mcp-audit.jsonl`,
     env: context.env,

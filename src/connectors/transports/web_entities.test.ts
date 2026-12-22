@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rss_transport, sitemap_transport } from './web.js';
 
+const resolve_hostname = async () => [{ address: '140.82.112.5', family: 4 }];
+
 const feed = (xml: string) => new rss_transport({
     feed_url: 'https://blog.example.test/feed.xml',
     requests_per_second: 1_000,
     fetch: async () => new Response(xml, { headers: { 'content-type': 'application/rss+xml' } }),
+    outbound: { resolve_hostname },
 });
 
 test('feed titles decode numeric references and &apos;', async () => {
@@ -34,6 +37,7 @@ test('sitemap locations still decode &amp; in query strings', async () => {
         sitemap_url: 'https://docs.example.test/sitemap.xml',
         requests_per_second: 1_000,
         fetch: async () => new Response('<urlset><url><loc>https://docs.example.test/p?a=1&amp;b=2</loc></url></urlset>'),
+        outbound: { resolve_hostname },
     });
     const page = await sitemap.list({});
     assert.equal(page.items[0].uri, 'https://docs.example.test/p?a=1&b=2');

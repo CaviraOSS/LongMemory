@@ -14,6 +14,7 @@
 
 
 import type Database from 'better-sqlite3';
+import type { IntegrityIssue, IntegrityReport } from '../../core/store.js';
 import { verify_node_hash } from '../../core/hash/content_hash.js';
 import { CountMinSketch } from '../../core/math/count_min.js';
 import { FrequentDirections } from '../../core/math/frequent_directions.js';
@@ -21,42 +22,33 @@ import { OjaTracker } from '../../core/math/oja.js';
 import { MemorySketches } from '../../core/math/sketches.js';
 import type { HydroNode } from '../../core/types/hydro_node.js';
 
-export type IntegrityIssue = {
-    table: string;
-    record_id: string;
-    code: 'sqlite' | 'invalid_json' | 'hash_mismatch' | 'id_mismatch' | 'invalid_sketch' | 'dangling_edge';
-    message: string;
-};
-
-export type IntegrityReport = {
-    ok: boolean;
-    checked_nodes: number;
-    checked_edges: number;
-    checked_sketches: number;
-    issues: IntegrityIssue[];
-};
+export type { IntegrityIssue, IntegrityReport } from '../../core/store.js';
 
 export type IntegrityScope = { tenant_id: string; user_id: string };
 
 export function decode_node_safely(
     row: { node_json: string; content_hash: string },
     record_id: string,
-    issues?: IntegrityIssue[],
+    issues?: IntegrityIssue[] | ((issue: IntegrityIssue) => void),
 ): HydroNode | null {
+    const report = (issue: IntegrityIssue): void => {
+        if (typeof issues === 'function') issues(issue);
+        else issues?.push(issue);
+    };
     try {
         const parsed = JSON.parse(row.node_json) as HydroNode;
         const node = parsed.metadata === undefined ? { ...parsed, metadata: {} } : parsed;
         if (node.id !== record_id) {
-            issues?.push({ table: 'hydro_nodes', record_id: record_id, code: 'id_mismatch', message: `payload id ${node.id}` });
+            report({ table: 'hydro_nodes', record_id: record_id, code: 'id_mismatch', message: `payload id ${node.id}` });
             return null;
         }
         if (node.content_hash !== row.content_hash || !verify_node_hash(node)) {
-            issues?.push({ table: 'hydro_nodes', record_id: record_id, code: 'hash_mismatch', message: 'content hash does not verify' });
+            report({ table: 'hydro_nodes', record_id: record_id, code: 'hash_mismatch', message: 'content hash does not verify' });
             return null;
         }
         return node;
     } catch (error) {
-        issues?.push({
+        report({
             table: 'hydro_nodes', record_id: record_id, code: 'invalid_json',
             message: error instanceof Error ? error.message : String(error),
         });

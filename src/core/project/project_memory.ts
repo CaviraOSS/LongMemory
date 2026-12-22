@@ -14,13 +14,15 @@
 
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { hash_canonical } from '../hash/content_hash.js';
 import { create_memory, type memory_explanation, type long_memory } from '../create_memory.js';
+import { not_found_error, permission_error } from '../errors.js';
+import type { HydroNode } from '../types/hydro_node.js';
 import type { World } from '../types/world.js';
 import type { Connector, connector_config } from '../connectors/connector.js';
 import type { ConnectorRegistry } from '../connectors/connector_registry.js';
 import type { connector_sync_options, connector_sync_report } from '../connectors/connector_ingest.js';
 import type { HydrographImportPlan } from '../connectors/source_event.js';
-import { default_connector_registry } from '../../connectors/registry.js';
 import { get_project_context_packet, type project_context_packet } from './project_context.js';
 import { get_project_decisions, type project_decision } from './project_decisions.js';
 import { asset_event_text, skill_event_text } from './project_event_text.js';
@@ -38,12 +40,12 @@ import {
 } from './project_code_index.js';
 import { import_project_session, list_project_sessions, type project_session, type project_session_input } from './project_sessions.js';
 import {
-    decide_memory_asset_access, get_memory_asset, govern_memory_asset, list_memory_assets, register_memory_asset, resolve_memory_asset_loadout,
+    decide_memory_asset_access, get_memory_asset, govern_memory_asset, list_memory_assets, memory_asset_from_node, register_memory_asset, resolve_memory_asset_loadout,
     type memory_asset, type memory_asset_access, type memory_asset_decision, type memory_asset_input, type memory_asset_loadout, type memory_asset_loadout_input, type memory_asset_permission,
 } from './project_assets.js';
 import { build_agent_memory_manifest, type agent_memory_manifest, type agent_memory_manifest_input } from './project_agent_manifest.js';
 import {
-    default_project_contract,
+    normalize_project_contract,
     project_contract_to_memory,
     project_hierarchy,
     type ProjectMemoryContract,
@@ -57,6 +59,7 @@ export type project_memory_config = project_config & {
     memory?: long_memory;
     connector_registry?: ConnectorRegistry;
     readonly?: boolean;
+    session_compaction?: false | { threshold?: number; retain?: number; chunk_size?: number; max_chars_per_turn?: number };
 };
 
 export type project_source_input = {
@@ -75,6 +78,15 @@ const source_world = (connector_id: string): project_world_kind => {
     if (['jira', 'linear', 'asana', 'trello', 'monday', 'clickup'].includes(connector_id)) return 'issues';
     if (connector_id.includes('deploy')) return 'deployments';
     return 'documents';
+};
+
+// Hydrated state is cached and shared across callers, so it must not encode one caller's identity.
+// Asset events may enter it only when every project member can read them (project visibility with
+// no deny ACL); restricted assets are served exclusively through per-caller asset checks.
+const safe_hydrated_asset_node = (node: HydroNode): boolean => {
+    if (node.metadata.project_event_kind !== 'asset') return true;
+    const asset = memory_asset_from_node(node);
+    return asset.visibility === 'project' && !asset.acl.some((entry) => entry.effect === 'deny');
 };
 
 const empty_project = (config: project_config, contract: ProjectMemoryContract, at: number): ProjectWorld => ({
@@ -117,16 +129,23 @@ const run_after = <T>(tail: Promise<void>, work: () => Promise<T>): [Promise<T>,
 
 export class project_memory {
     readonly memory: long_memory;
-    readonly connector_registry: ConnectorRegistry;
+    readonly connector_registry: ConnectorRegistry | undefined;
     private readonly states = new Map<string, project_state>();
     private readonly owns_memory: boolean;
     private readonly max_context_tokens: number;
     private readonly readonly: boolean;
+    private readonly session_compaction: false | { threshold: number; retain: number; chunk_size: number; max_chars_per_turn: number };
     private writes: Promise<void> = Promise.resolve();
     private readonly connector_syncs = new WeakMap<Connector, Promise<void>>();
     private readonly ref_versions = new WeakMap<project_source_link, number>();
 
     constructor(config: project_memory_config) {
+        const compact = config.session_compaction;
+        this.session_compaction = compact === false ? false : { threshold: compact?.threshold ?? 32, retain: compact?.retain ?? 8, chunk_size: compact?.chunk_size ?? 8, max_chars_per_turn: compact?.max_chars_per_turn ?? 240 };
+        if (this.session_compaction && (!Number.isSafeInteger(this.session_compaction.threshold) || this.session_compaction.threshold < 2
+            || !Number.isSafeInteger(this.session_compaction.retain) || this.session_compaction.retain < 1 || this.session_compaction.retain >= this.session_compaction.threshold
+            || !Number.isSafeInteger(this.session_compaction.chunk_size) || this.session_compaction.chunk_size < 1
+            || !Number.isSafeInteger(this.session_compaction.max_chars_per_turn) || this.session_compaction.max_chars_per_turn < 1)) throw new Error('invalid session compaction configuration');
         this.memory = config.memory ?? create_memory({
             store: config.store ?? (config.db_path ? 'sqlite' : 'memory'),
             db_path: config.db_path,
@@ -135,7 +154,7 @@ export class project_memory {
             readonly: config.readonly,
         });
         this.owns_memory = !config.memory;
-        this.connector_registry = config.connector_registry ?? default_connector_registry;
+        this.connector_registry = config.connector_registry;
         this.max_context_tokens = config.max_context_tokens ?? 2048;
         this.readonly = config.readonly ?? false;
     }
@@ -144,11 +163,11 @@ export class project_memory {
         return this.serialized(async () => {
             if (this.states.has(config.project_id)) return this.states.get(config.project_id)!.project;
             const at = config.created_at ?? Date.now();
-            const contract = { ...default_project_contract(), ...(config.contract ?? {}) };
+            const contract = normalize_project_contract(config.contract);
             let worlds = await this.memory.listWorlds();
             const existing = worlds.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
             if (!existing) {
-                if (this.readonly) throw new Error(`project hierarchy does not exist and the memory is read-only: ${config.project_id}`);
+                if (this.readonly) throw new permission_error('read_only', `project hierarchy does not exist and the memory is read-only: ${config.project_id}`);
                 const plan: HydrographImportPlan = {
                     connector_id: `project:${config.project_id}`,
                     source_type: 'project_system',
@@ -168,7 +187,7 @@ export class project_memory {
                 await this.memory.applyImportPlan(plan);
                 worlds = await this.memory.listWorlds();
             }
-            return this.build_state(config, contract, at, worlds, !this.readonly);
+            return this.build_state(config, at, worlds, !this.readonly);
         });
     }
 
@@ -178,11 +197,10 @@ export class project_memory {
         return this.serialized(async () => {
             if (this.states.has(config.project_id)) return this.states.get(config.project_id)!.project;
             const at = config.created_at ?? Date.now();
-            const contract = { ...default_project_contract(), ...(config.contract ?? {}) };
             const worlds = await this.memory.listWorlds();
             const existing = worlds.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
-            if (!existing) throw new Error(`project hierarchy does not exist: ${config.project_id}`);
-            return this.build_state(config, contract, at, worlds, false);
+            if (!existing) throw new not_found_error(`project hierarchy does not exist: ${config.project_id}`);
+            return this.build_state(config, at, worlds, false);
         });
     }
 
@@ -210,6 +228,13 @@ export class project_memory {
             const embedded = await this.turn_vector(event.text);
             const { id, reused } = await ingest_project_event_checked(this.memory, state.project, state, timed, embedded);
             if (!reused) this.rebuild_summary(state);
+            if (event.kind === 'session_turn' && this.session_compaction && typeof event.metadata?.session_id === 'string') {
+                const session_id = event.metadata.session_id;
+                if (state.active_session_turn_count(session_id) >= this.session_compaction.threshold) {
+                    const session = (await list_project_sessions(this.memory, state, state.active_session_turn_ids(session_id))).find((item) => item.session_id === session_id);
+                    if (session) await this.compactSessionTurns(project_id, session);
+                }
+            }
             return id;
         }, () => [event.text]);
     }
@@ -217,7 +242,7 @@ export class project_memory {
     async dismissConflict(project_id: string, edge_id: string): Promise<void> {
         await this.serialized(async () => {
             const state = this.state(project_id);
-            if (!(await collect_project_contradictions(this.memory, state)).some((edge) => edge.edge_id === edge_id)) throw new Error(`conflict not found: ${edge_id}`);
+            if (!(await collect_project_contradictions(this.memory, state)).some((edge) => edge.edge_id === edge_id)) throw new not_found_error(`conflict not found: ${edge_id}`);
             await this.ingestProjectEvent(project_id, {
                 kind: 'reference', topic: `dismissed:${edge_id}`, text: `Dismissed project contradiction ${edge_id}`,
                 replace_current: true, metadata: { dismissed_conflict_id: edge_id },
@@ -233,7 +258,7 @@ export class project_memory {
     async archiveMemory(project_id: string, memory_id: string): Promise<void> {
         await this.serialized(async () => {
             const state = this.state(project_id);
-            if (!state.nodes.has(memory_id)) throw new Error(`memory not found: ${memory_id}`);
+            if (!state.nodes.has(memory_id)) throw new not_found_error(`memory not found: ${memory_id}`);
             const at = Date.now();
             await this.memory.applyImportPlan({
                 connector_id: `project:${project_id}`, source_type: 'project_system', sync_item_id: `archive:${memory_id}:${at}`,
@@ -242,6 +267,7 @@ export class project_memory {
                 deletion_or_supersession_actions: [{ type: 'source_deleted', target_node_id: memory_id, replacement_node_key: null, external_id: memory_id, recorded_at: at, reason: 'project memory archived' }],
                 checksum: `archive:${memory_id}:${at}`, warnings: [],
             });
+            state.mark_session_archived(memory_id);
             for (const [key, id] of state.current_by_topic) if (id === memory_id) state.current_by_topic.delete(key);
             this.rebuild_summary(state);
         });
@@ -256,7 +282,7 @@ export class project_memory {
     async syncProjectSource(project_id: string, connector_id: string, options: project_sync_options = {}): Promise<connector_sync_report> {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
-        if (!link) throw new Error(`connector is not linked to project ${project_id}: ${connector_id}`);
+        if (!link) throw new not_found_error(`connector is not linked to project ${project_id}: ${connector_id}`);
         const version_before = this.ref_versions.get(link) ?? 0;
         return this.in_connector_order(link.connector, async () => {
             const next_ref = options.current_ref !== undefined ? options.current_ref : link.current_ref;
@@ -308,7 +334,7 @@ export class project_memory {
     setProjectSourceRef(project_id: string, connector_id: string, current_ref: string): void {
         const state = this.state(project_id);
         const link = state.sources.get(connector_id);
-        if (!link) throw new Error(`connector is not linked to project ${project_id}: ${connector_id}`);
+        if (!link) throw new not_found_error(`connector is not linked to project ${project_id}: ${connector_id}`);
         this.ref_versions.set(link, (this.ref_versions.get(link) ?? 0) + 1);
         link.current_ref = current_ref;
         const summary = state.project.linked_sources.find((item) => item.connector_id === connector_id);
@@ -332,7 +358,15 @@ export class project_memory {
         const state = this.state(project_id);
         const loadout = await this.resolveAssetLoadout(project_id, { ...access, query: task, agent_id, framework, include_unbound: true, token_budget });
         const selected_skill_ids = new Set(loadout.selected.filter((item) => item.asset.type === 'skill').map((item) => String(item.asset.payload.skill_id ?? '')));
-        const skills = (await this.matchSkills(project_id, task, agent_id)).filter((match) => selected_skill_ids.has(match.skill.skill_id));
+        const match_access: memory_asset_access = {
+            ...(access.user_id !== undefined ? { user_id: access.user_id } : {}),
+            ...(access.team_ids !== undefined ? { team_ids: access.team_ids } : {}),
+            ...(access.roles !== undefined ? { roles: access.roles } : {}),
+            ...(access.task_id !== undefined ? { task_id: access.task_id } : {}),
+            ...(agent_id ? { agent_id } : {}),
+            ...(framework ? { framework } : {}),
+        };
+        const skills = (await this.matchSkills(project_id, task, agent_id, 5, match_access)).filter((match) => selected_skill_ids.has(match.skill.skill_id));
         return get_project_context_packet(this.memory, state.project, state, task, token_budget, skills, loadout);
     }
 
@@ -348,9 +382,9 @@ export class project_memory {
 
     // The skill's event and its asset's event take their text from the input alone, so both start
     // embedding before the write waits for its turn.
-    createSkill(project_id: string, input: project_skill_input): Promise<project_skill> {
+    createSkill(project_id: string, input: project_skill_input, access?: memory_asset_access): Promise<project_skill> {
         this.state(project_id);
-        return this.serialized(() => create_project_skill(this, project_id, input), () => [
+        return this.serialized(() => create_project_skill(this, project_id, input, access), () => [
             skill_event_text(input.name, input.description, input.instructions),
             asset_event_text('skill', input.name, input.description),
         ]);
@@ -366,19 +400,19 @@ export class project_memory {
         return list_project_skills(this, project_id, include_archived);
     }
 
-    matchSkills(project_id: string, query: string, agent_id?: string, limit = 5): Promise<project_skill_match[]> {
+    matchSkills(project_id: string, query: string, agent_id?: string, limit = 5, access?: memory_asset_access): Promise<project_skill_match[]> {
         this.state(project_id);
-        return match_project_skills(this, project_id, query, agent_id, limit);
+        return match_project_skills(this, project_id, query, agent_id, limit, access);
     }
 
-    bindSkill(project_id: string, skill_id: string, agent_ids: string[], at?: number): Promise<project_skill> {
+    bindSkill(project_id: string, skill_id: string, agent_ids: string[], at?: number, access?: memory_asset_access): Promise<project_skill> {
         this.state(project_id);
-        return this.serialized(() => bind_project_skill(this, project_id, skill_id, agent_ids, at));
+        return this.serialized(() => bind_project_skill(this, project_id, skill_id, agent_ids, at, access));
     }
 
-    archiveSkill(project_id: string, skill_id: string, at?: number): Promise<project_skill> {
+    archiveSkill(project_id: string, skill_id: string, at?: number, access?: memory_asset_access): Promise<project_skill> {
         this.state(project_id);
-        return this.serialized(() => archive_project_skill(this, project_id, skill_id, at));
+        return this.serialized(() => archive_project_skill(this, project_id, skill_id, at, access));
     }
 
     async searchCodeSymbols(project_id: string, query: string, limit = 20): Promise<project_code_symbol[]> {
@@ -412,7 +446,55 @@ export class project_memory {
                 payload: { session_id: session.session_id, agent_id: session.agent_id, provider: session.provider, message_count: session.message_count, summary: `${session.message_count} imported turns from ${session.provider}` },
                 metadata: { ...input.metadata, started_at: session.started_at, ended_at: session.ended_at }, at: session.ended_at,
             });
+            await this.compactSessionTurns(project_id, session);
             return session;
+        });
+    }
+
+    private async compactSessionTurns(project_id: string, session: project_session): Promise<void> {
+        if (!this.session_compaction) return;
+        const { threshold, retain, chunk_size, max_chars_per_turn } = this.session_compaction;
+        if (session.node_ids.length < threshold) return;
+        const active = await list_project_sessions(this.memory, this.state(project_id), this.state(project_id).active_session_turn_ids(session.session_id));
+        const older = (active.find((item) => item.session_id === session.session_id)?.node_ids ?? []).slice(0, -retain);
+        const candidates = (await Promise.all(older.map((id) => this.memory.explain(id))))
+            .flatMap(({ node }) => node && node.state.status === 'active' && node.temporal.superseded_at === null ? [node] : []);
+        for (let offset = 0; offset < candidates.length; offset += chunk_size) {
+            const chunk = candidates.slice(offset, offset + chunk_size);
+            const nodes = chunk;
+            const ids = nodes.map((node) => node.id);
+            const start = hash_canonical(ids).slice(0, 24);
+            const text = nodes.map((node) => {
+                const role = String(node.metadata.session_role ?? 'turn');
+                const content = Array.from((node.content.summary || node.content.raw).trim());
+                return `${role}: ${content.slice(0, max_chars_per_turn).join('')}${content.length > max_chars_per_turn ? '…' : ''}`;
+            }).join('\n');
+            const at = nodes.at(-1)!.temporal.observed_at + 1;
+            const summary_id = await this.ingestProjectEvent(project_id, {
+                id: `session-summary:${session.session_id}:${start}`, kind: 'session_summary', topic: `${session.session_id}:${start}`,
+                text, at, subjective: true, source_type: 'agent_session_summary', source_id: session.provider,
+                metadata: { compacted_session_id: session.session_id, compacted_memory_ids: ids, summary_method: 'extracted-claims', agent_id: session.agent_id },
+            });
+            await this.memory.applyImportPlan({
+                connector_id: `project:${project_id}`, source_type: 'agent_session_summary', sync_item_id: `compact:${session.session_id}:${start}`,
+                recorded_at: at, nodes_to_create: [], worlds_to_create: [], entities_to_resolve: [], grounding_refs: [], contracts: [], provenance: [],
+                edges_to_create: nodes.filter((node) => node.state.status !== 'superseded').map((node) => ({
+                    key: `compact:${node.id}`, from: summary_id, to: node.id, type: 'supersedes' as const,
+                    confidence: 1, weight: 1, valid_from: at, valid_to: null, observed_at: at, recorded_at: at,
+                    metadata: { reason: 'session compaction', session_id: session.session_id },
+                })),
+                deletion_or_supersession_actions: [], checksum: `compact:${session.session_id}:${start}`, warnings: [],
+            });
+            for (const id of ids) this.state(project_id).mark_session_archived(id);
+        }
+    }
+
+    /** Resume an interrupted compaction or apply current compaction settings to an existing session. */
+    compactSession(project_id: string, session_id: string): Promise<void> {
+        return this.serialized(async () => {
+            const session = (await list_project_sessions(this.memory, this.state(project_id))).find((item) => item.session_id === session_id);
+            if (!session) throw new not_found_error(`session ${session_id} not found in project ${project_id}`);
+            await this.compactSessionTurns(project_id, session);
         });
     }
 
@@ -437,9 +519,9 @@ export class project_memory {
         return list_memory_assets(this, project_id, include_terminal);
     }
 
-    governAsset(project_id: string, asset_id: string, patch: Parameters<typeof govern_memory_asset>[3]): Promise<memory_asset> {
+    governAsset(project_id: string, asset_id: string, patch: Parameters<typeof govern_memory_asset>[3], access?: memory_asset_access): Promise<memory_asset> {
         this.state(project_id);
-        return this.serialized(() => govern_memory_asset(this, project_id, asset_id, patch));
+        return this.serialized(() => govern_memory_asset(this, project_id, asset_id, patch, access));
     }
 
     resolveAssetLoadout(project_id: string, input: memory_asset_loadout_input): Promise<memory_asset_loadout> {
@@ -460,7 +542,7 @@ export class project_memory {
 
     async explainProjectMemory(project_id: string, memory_id: string): Promise<memory_explanation> {
         const state = this.state(project_id);
-        if (!state.nodes.has(memory_id)) throw new Error(`memory ${memory_id} does not belong to project ${project_id}`);
+        if (!state.nodes.has(memory_id)) throw new not_found_error(`memory ${memory_id} does not belong to project ${project_id}`);
         return this.memory.explain(memory_id);
     }
 
@@ -477,7 +559,8 @@ export class project_memory {
             throw new Error(`connector already linked to project ${project_id}: ${source.connector_id}`);
         };
         if (already_linked()) return state.project;
-        const connector = source.connector ?? this.connector_registry.load(source.connector_id, source.config ?? {});
+        const connector = source.connector ?? this.connector_registry?.load(source.connector_id, source.config ?? {});
+        if (!connector) throw new Error(`connector registry is required to link connector ${source.connector_id}`);
         // Connecting reads no project state, so it runs outside the write section; the link is
         // checked again inside it in case another write linked the same connector meanwhile.
         await connector.connect(source.config ?? {});
@@ -543,13 +626,17 @@ export class project_memory {
 
     private state(project_id: string): project_state {
         const state = this.states.get(project_id);
-        if (!state) throw new Error(`unknown project: ${project_id}`);
+        if (!state) throw new not_found_error(`unknown project: ${project_id}`);
         return state;
     }
 
-    private async build_state(config: project_config, contract: ProjectMemoryContract, at: number, worlds: World[], upgrade: boolean): Promise<ProjectWorld> {
+    private async build_state(config: project_config, at: number, worlds: World[], upgrade: boolean): Promise<ProjectWorld> {
         const root = worlds.find((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === 'project');
-        if (!root) throw new Error(`project hierarchy was not created: ${config.project_id}`);
+        if (!root) throw new not_found_error(`project hierarchy was not created: ${config.project_id}`);
+        const stored_contract = root.metadata.contract && typeof root.metadata.contract === 'object' && !Array.isArray(root.metadata.contract)
+            ? normalize_project_contract(root.metadata.contract as Partial<ProjectMemoryContract>)
+            : null;
+        const contract = normalize_project_contract({ ...(stored_contract ?? {}), ...(config.contract ?? {}) });
         let current = worlds;
         const missing_kinds = project_world_kinds.filter((kind) => !current.some((world) => world.metadata.project_id === config.project_id && world.metadata.hierarchy === kind));
         if (missing_kinds.length && upgrade) {
@@ -574,7 +661,7 @@ export class project_memory {
         project.root_world_id = root.id;
         for (const kind of project_world_kinds) {
             const world = current.find((item) => item.metadata.project_id === config.project_id && item.metadata.hierarchy === kind);
-            if (!world && upgrade && !this.readonly) throw new Error(`project ${config.project_id} is missing ${kind} world`);
+            if (!world && upgrade && !this.readonly) throw new not_found_error(`project ${config.project_id} is missing ${kind} world`);
             project.world_ids[kind] = world?.id ?? root.id;
         }
         const state = new project_state(project);
@@ -586,12 +673,22 @@ export class project_memory {
     private async hydrate(state: project_state): Promise<void> {
         const recalled = await this.memory.recall({
             text: '', mode: 'historical', now: Date.now(), valid_time: Date.now(), world_id: state.project.root_world_id,
-            permission_context: { project_ids: [state.project.project_id] },
+            permission_context: { project_ids: [state.project.project_id], node_allowed: safe_hydrated_asset_node },
         });
         if (!('timeline' in recalled)) return;
-        for (const entry of recalled.timeline.entries) {
+        const entries = recalled.timeline.entries.filter((entry) => entry.node.metadata.project_id === state.project.project_id && safe_hydrated_asset_node(entry.node));
+        const safe_assets = new Set(entries
+            .filter((entry) => entry.node.metadata.project_event_kind === 'asset')
+            .map((entry) => String(entry.node.metadata.asset_id ?? '')));
+        // Skill events are governed by their asset record; fail closed when the asset was filtered
+        // out or is missing so restricted skill text cannot enter shared state.
+        const safe_entries = entries.filter((entry) => {
+            if (entry.node.metadata.project_event_kind !== 'skill') return true;
+            const skill_id = String(entry.node.metadata.skill_id ?? '');
+            return entry.node.metadata.skill_visibility === 'project' && Boolean(skill_id) && safe_assets.has(`asset:skill:${skill_id}`);
+        });
+        for (const entry of safe_entries) {
             const node = entry.node;
-            if (node.metadata.project_id !== state.project.project_id) continue;
             const kind = node.metadata.project_event_kind;
             if (typeof kind === 'string') {
                 const event: project_event = {
@@ -691,12 +788,12 @@ export const recallProject = (manager: project_memory, project_id: string, query
 export const getProjectContext = (manager: project_memory, project_id: string, task: string, token_budget?: number, agent_id?: string, framework?: string, access?: Partial<Pick<memory_asset_loadout_input, 'user_id' | 'team_ids' | 'roles' | 'task_id'>>) => manager.getProjectContext(project_id, task, token_budget, agent_id, framework, access);
 export const getProjectDecisions = (manager: project_memory, project_id: string) => manager.getProjectDecisions(project_id);
 export const getProjectTasks = (manager: project_memory, project_id: string) => manager.getProjectTasks(project_id);
-export const createProjectSkill = (manager: project_memory, project_id: string, input: project_skill_input) => manager.createSkill(project_id, input);
+export const createProjectSkill = (manager: project_memory, project_id: string, input: project_skill_input, access?: memory_asset_access) => manager.createSkill(project_id, input, access);
 export const getProjectSkill = (manager: project_memory, project_id: string, skill_id: string) => manager.getSkill(project_id, skill_id);
 export const listProjectSkills = (manager: project_memory, project_id: string, include_archived?: boolean) => manager.listSkills(project_id, include_archived);
-export const matchProjectSkills = (manager: project_memory, project_id: string, query: string, agent_id?: string, limit?: number) => manager.matchSkills(project_id, query, agent_id, limit);
-export const bindProjectSkill = (manager: project_memory, project_id: string, skill_id: string, agent_ids: string[], at?: number) => manager.bindSkill(project_id, skill_id, agent_ids, at);
-export const archiveProjectSkill = (manager: project_memory, project_id: string, skill_id: string, at?: number) => manager.archiveSkill(project_id, skill_id, at);
+export const matchProjectSkills = (manager: project_memory, project_id: string, query: string, agent_id?: string, limit?: number, access?: memory_asset_access) => manager.matchSkills(project_id, query, agent_id, limit, access);
+export const bindProjectSkill = (manager: project_memory, project_id: string, skill_id: string, agent_ids: string[], at?: number, access?: memory_asset_access) => manager.bindSkill(project_id, skill_id, agent_ids, at, access);
+export const archiveProjectSkill = (manager: project_memory, project_id: string, skill_id: string, at?: number, access?: memory_asset_access) => manager.archiveSkill(project_id, skill_id, at, access);
 export const searchProjectCodeSymbols = (manager: project_memory, project_id: string, query: string, limit?: number) => manager.searchCodeSymbols(project_id, query, limit);
 export const getProjectCodeCallers = (manager: project_memory, project_id: string, symbol: string) => manager.getCodeCallers(project_id, symbol);
 export const getProjectCodeCallees = (manager: project_memory, project_id: string, symbol: string) => manager.getCodeCallees(project_id, symbol);
@@ -706,7 +803,7 @@ export const listProjectSessions = (manager: project_memory, project_id: string)
 export const registerMemoryAsset = (manager: project_memory, project_id: string, input: memory_asset_input) => manager.registerAsset(project_id, input);
 export const getMemoryAsset = (manager: project_memory, project_id: string, asset_id: string) => manager.getAsset(project_id, asset_id);
 export const listMemoryAssets = (manager: project_memory, project_id: string, include_terminal?: boolean) => manager.listAssets(project_id, include_terminal);
-export const governMemoryAsset = (manager: project_memory, project_id: string, asset_id: string, patch: Parameters<typeof govern_memory_asset>[3]) => manager.governAsset(project_id, asset_id, patch);
+export const governMemoryAsset = (manager: project_memory, project_id: string, asset_id: string, patch: Parameters<typeof govern_memory_asset>[3], access?: memory_asset_access) => manager.governAsset(project_id, asset_id, patch, access);
 export const resolveMemoryAssetLoadout = (manager: project_memory, project_id: string, input: memory_asset_loadout_input) => manager.resolveAssetLoadout(project_id, input);
 export const decideMemoryAssetAccess = (manager: project_memory, project_id: string, asset_id: string, context: memory_asset_access, permission: memory_asset_permission) => manager.decideAssetAccess(project_id, asset_id, context, permission);
 export const buildAgentMemoryManifest = (manager: project_memory, project_id: string, input: agent_memory_manifest_input) => manager.buildAgentManifest(project_id, input);

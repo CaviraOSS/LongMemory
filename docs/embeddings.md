@@ -140,3 +140,15 @@ const memory = createMemory({
 
 The server, CLI, and MCP runtime automatically load embedding configuration
 from their environment.
+
+When using a configured embedding stack with a SQLite memory store, normalized
+inputs are cached in that store by provider, model, endpoint, dimension, language,
+and query/document purpose. Cache rows contain hashes and vectors, not raw text.
+Different fallback providers have separate entries, and read-only stores can read
+existing entries but do not write new ones. Set `embedding_cache_size: 0` in the
+memory configuration to disable both in-memory and persistent caching. The same
+setting bounds SQLite entries per space; on a write, the oldest inserted entries
+are evicted first. Read-only instances can use cached entries without changing
+their order. Custom
+provider functions and directly constructed provider instances do not currently
+use the persistent cache.

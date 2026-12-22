@@ -25,6 +25,7 @@ on:
             - src/**
             - docs/**
             - dashboard/**
+            - tools/docker-smoke.sh
             - .github/workflows/docker-build.yml
     pull_request:
         branches: [main]
@@ -53,15 +54,5 @@ jobs:
               run: docker compose config --quiet
               env:
                   LONGMEMORY_API_KEY: ci-compose-validation-only
-            - name: Verify health endpoint
-              run: |
-                  docker run --detach --name longmemory --publish 7331:7331 \
-                    --env LONGMEMORY_API_KEY=ci-health-check-only longmemory:verify
-                  for attempt in $(seq 1 30); do
-                    if curl --fail --silent http://127.0.0.1:7331/health; then exit 0; fi
-                    sleep 2
-                  done
-                  docker logs longmemory
-                  exit 1
-            - if: always()
-              run: docker rm --force longmemory || true
+            - name: Smoke test fresh and legacy-schema volumes (health, auth, recall, MCP)
+              run: bash tools/docker-smoke.sh longmemory:verify

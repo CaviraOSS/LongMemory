@@ -19,7 +19,9 @@ import {
     type GroundingScoreWeights,
     type GroundingTrace,
 } from '../grounding/grounding_score.js';
+import type { GroundedFact } from '../grounding/exocortex.js';
 import type { WorldDBAdapter } from '../grounding/worlddb_adapter.js';
+import { hash_canonical } from '../hash/content_hash.js';
 import type { Reconciliation } from '../recall/grounding_trace.js';
 import type { Contradiction } from '../types/contradiction.js';
 import type { Facet } from '../types/facets.js';
@@ -226,15 +228,26 @@ export function check_current_grounding(
     node: HydroNode,
     ctx: ReconsolidationContext,
 ): GroundingStatus {
-    let ref = node.grounding.worlddb_ref;
+    const claimed_refs: string[] = [];
+    if (node.grounding.worlddb_ref) claimed_refs.push(node.grounding.worlddb_ref);
     for (const edge of ctx.edges ?? []) {
-        if (edge.type === 'grounds' && edge.from === node.id) {
-            ref = edge.to;
+        if (edge.type !== 'grounds' || edge.from !== node.id) continue;
+        const target_ref = make_lookup(ctx)(edge.to)?.grounding.worlddb_ref;
+        if (target_ref) claimed_refs.push(target_ref);
+        claimed_refs.push(edge.to);
+        break;
+    }
+
+    let ref: string | null = claimed_refs[0] ?? null;
+    let fact: GroundedFact | null = null;
+    for (const candidate of claimed_refs) {
+        const resolved = ctx.worlddb ? ctx.worlddb.get(candidate) : null;
+        if (resolved) {
+            ref = candidate;
+            fact = resolved;
             break;
         }
     }
-
-    const fact = ref && ctx.worlddb ? ctx.worlddb.get(ref) : null;
     if (!fact) {
         return {
             grounded: false,
@@ -407,6 +420,7 @@ export function create_derived_from_edge(
     provenance?: Provenance,
 ): HydroEdge {
     return create_hydro_edge({
+        id: `edge:${hash_canonical(['derived-from', summary_id, original_id])}`,
         from: summary_id,
         to: original_id,
         type: 'derived_from',

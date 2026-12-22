@@ -48,6 +48,7 @@ export default function Dashboard() {
     const [systemHealth, setSystemHealth] = useState<any>({})
     const [backendHealth, setBackendHealth] = useState<any>({})
     const [queryLoadPeriod, setQueryLoadPeriod] = useState("24")
+    const [efficiency, setEfficiency] = useState<{ embedding_cache?: { hit_rate: number | null }; context?: { packets: number; estimated_tokens_omitted: number }; recall?: { packets: number; estimated_tokens_omitted: number; superseded_session_turns_filtered: number; other_session_turns_filtered: number }; archived_session_turns?: number } | null>(null)
 
     useEffect(() => {
         fetchDashboardData()
@@ -72,6 +73,7 @@ export default function Dashboard() {
             })
             if (statsRes.ok) {
                 const stats = await statsRes.json()
+                setEfficiency(stats.hydrograph?.efficiency ?? null)
 
                 // Update health metrics with comprehensive data
                 setHealthMetrics({
@@ -89,7 +91,7 @@ export default function Dashboard() {
                     avgQps: stats.qps?.average || 0,
                     total: stats.totalMemories || 0,
                     errors: stats.requests?.errors || 0,
-                    cacheHit: stats.qps?.cacheHitRate || 0,
+                    cacheHit: stats.hydrograph?.efficiency?.embedding_cache?.hit_rate == null ? null : Math.round(stats.hydrograph.efficiency.embedding_cache.hit_rate * 100),
                 })
 
                 // Update only config-related system health (preserve health endpoint data)
@@ -289,6 +291,15 @@ export default function Dashboard() {
                     />
                 </div>
 
+                {efficiency && <div className="mb-6 rounded-xl border border-[#27272a] p-4 text-sm text-stone-300">
+                    <h2 className="font-semibold text-stone-100">Efficiency since this memory instance started</h2>
+                    <p className="mt-2">Embedding cache hit rate: {efficiency.embedding_cache?.hit_rate == null ? 'No lookups yet' : `${Math.round(efficiency.embedding_cache.hit_rate * 100)}%`}</p>
+                    <p className="mt-1">Estimated context tokens omitted by budget: {(efficiency.context?.estimated_tokens_omitted ?? 0).toLocaleString()} across {efficiency.context?.packets ?? 0} packets</p>
+                    <p className="mt-1">Estimated recall tokens omitted by budget: {(efficiency.recall?.estimated_tokens_omitted ?? 0).toLocaleString()} across {efficiency.recall?.packets ?? 0} packets</p>
+                    <p className="mt-1">Session turns filtered in strict recall: {(efficiency.recall?.superseded_session_turns_filtered ?? 0).toLocaleString()} superseded, {(efficiency.recall?.other_session_turns_filtered ?? 0).toLocaleString()} for other quality gates</p>
+                    <p className="mt-1">Archived session turns: {(efficiency.archived_session_turns ?? 0).toLocaleString()}</p>
+                </div>}
+
                 { }
                 <div className="grid grid-cols-1 gap-6 mb-6 xl:grid-cols-2">
                     { }
@@ -438,8 +449,8 @@ export default function Dashboard() {
                                 <p className="text-lg font-bold text-[#f87171]">{qpsStats.errors || 0}</p>
                             </div>
                             <div className="bg-transparent rounded p-2 border border-[#27272a] hover:border-zinc-600 transition-colors duration-200 text-center">
-                                <p className="text-xs text-[#8a8a8a] mb-1">Cache Hit</p>
-                                <p className="text-lg font-bold text-[#22c55e]">{qpsStats.cacheHit || 0}%</p>
+                                <p className="text-xs text-[#8a8a8a] mb-1">Embedding Cache Hit</p>
+                                <p className="text-lg font-bold text-[#22c55e]">{qpsStats.cacheHit == null ? '—' : `${qpsStats.cacheHit}%`}</p>
                             </div>
                         </div>
                     </div>

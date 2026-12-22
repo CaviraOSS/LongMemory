@@ -29,7 +29,7 @@ export type cli_command = (context: cli_context) => Promise<void>;
 
 export type cli_context = {
     args: parsed_cli; env: NodeJS.ProcessEnv; io: cli_io; cwd: string; db_path: string; control_db_path: string; project_id: string;
-    project_name: string; user_id: string; json: boolean; human: boolean; color: boolean; colors: cli_colors;
+    project_name: string; user_id: string; tenant_id: string; json: boolean; human: boolean; color: boolean; colors: cli_colors;
     silent: boolean; interactive: boolean; token_budget: number; dry_run: boolean; terminal_width: number; is_tty: boolean;
     pretty: boolean; compact: boolean; debug: boolean; jsonl: boolean; exit_code: number;
 };
@@ -98,7 +98,7 @@ export const command_flags = (context: cli_context, local: readonly string[]) =>
 export const memory_config = (context: cli_context) => {
     const embeddings = create_embedding_environment(context.env, { logger: (message) => context.io.stderr(`[longmemory] ${message}\n`) });
     return {
-        store: 'sqlite' as const, db_path: context.db_path, tenant_id: 'default', user_id: 'default',
+        store: 'sqlite' as const, db_path: context.db_path, tenant_id: context.tenant_id, user_id: context.user_id,
         ...(embeddings ? { embedding_provider: embeddings.embedding_provider, multilingual_embedding_provider: embeddings.multilingual_embedding_provider, embedding_dimension: embeddings.embedding_dimension } : {}),
     };
 };
@@ -116,17 +116,45 @@ export async function with_memory<T>(context: cli_context, operation: (memory: l
     const memory = create_memory({ ...memory_config(context), readonly });
     try { return await operation(memory); } finally { await memory.close(); }
 }
-export async function with_project<T>(context: cli_context, operation: (project: project_memory) => Promise<T>): Promise<T> {
-    const readonly = context.dry_run && context.db_path !== ':memory:';
+export type project_context_handle = {
+    memory: long_memory;
+    project: project_memory;
+    close: () => Promise<void>;
+};
+export async function project_for_context(
+    context: cli_context,
+    options: { readonly?: boolean; connector_registry?: import('../../core/connectors/connector_registry.js').ConnectorRegistry } = {},
+): Promise<project_context_handle> {
+    const readonly = options.readonly ?? (context.dry_run && context.db_path !== ':memory:');
     if (readonly && !existsSync(context.db_path)) throw new cli_error('database_not_found', 'Dry-run reads require an existing project database', exit_codes.database, { db_path: context.db_path }, 'longmemory project init');
     if (!readonly && context.db_path !== ':memory:') mkdirSync(dirname(context.db_path), { recursive: true });
-    const [{ createMemory: create_memory }, { project_memory }] = await Promise.all([import('../../core/create_memory.js'), import('../../core/project/project_memory.js')]);
+    const [{ createMemory: create_memory }, { project_memory }, { default_connector_registry }] = await Promise.all([
+        import('../../core/create_memory.js'),
+        import('../../core/project/project_memory.js'),
+        import('../../connectors/registry.js'),
+    ]);
     const memory = create_memory({ ...memory_config(context), readonly });
-    const project = new project_memory({ memory, tenant_id: 'default', project_id: context.project_id, name: context.project_name, max_context_tokens: context.token_budget, readonly });
+    const config = { tenant_id: context.tenant_id, project_id: context.project_id, name: context.project_name };
+    const project = new project_memory({
+        memory, ...config, max_context_tokens: context.token_budget, readonly,
+        connector_registry: options.connector_registry ?? default_connector_registry,
+    });
     try {
-        await project.createProject({ tenant_id: 'default', project_id: context.project_id, name: context.project_name });
-        return await operation(project);
-    } finally { await project.close(); await memory.close(); }
+        if (readonly) await project.openProject(config);
+        else await project.createProject(config);
+        return {
+            memory, project,
+            close: async () => { try { await project.close(); } finally { await memory.close(); } },
+        };
+    } catch (error) {
+        await project.close().catch(() => undefined);
+        await memory.close().catch(() => undefined);
+        throw error;
+    }
+}
+export async function with_project<T>(context: cli_context, operation: (project: project_memory) => Promise<T>): Promise<T> {
+    const handle = await project_for_context(context);
+    try { return await operation(handle.project); } finally { await handle.close(); }
 }
 export async function with_read_memory<T>(context: cli_context, operation: (memory: long_memory) => Promise<T>): Promise<T> {
     if (context.db_path !== ':memory:' && !existsSync(context.db_path)) throw new cli_error('database_not_found', 'LongMemory is not initialized for this workspace', exit_codes.database, { db_path: context.db_path }, 'longmemory init');

@@ -16,7 +16,7 @@ import { ResourceTemplate as resource_template } from '@modelcontextprotocol/sdk
 import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { mcp_runtime } from '../runtime.js';
 import { project_resource_schema } from '../schemas/resource_schemas.js';
-import { resolve_project } from '../security/permissions.js';
+import { asset_access_for, resolve_project } from '../security/permissions.js';
 import { json_resource, missing_project_resource, variable } from './common.js';
 
 export function register_skills_resource(server: mcp_server_sdk, runtime: mcp_runtime): void {
@@ -29,12 +29,10 @@ export function register_skills_resource(server: mcp_server_sdk, runtime: mcp_ru
         if (!manager) return missing_project_resource(uri, project_id, runtime.space, { skills: [] });
         const skills = [];
         for (const skill of await manager.listSkills(project_id)) {
+            // Skills are governed by their asset record: a missing or unreadable asset fails closed.
             const asset = await manager.getAsset(project_id, `asset:skill:${skill.skill_id}`);
-            if (!asset) { skills.push(skill); continue; }
-            const decision = await manager.decideAssetAccess(project_id, asset.asset_id, {
-                user_id: runtime.access.user_id, team_ids: [...runtime.access.team_ids], roles: [...runtime.access.roles],
-                agent_id: runtime.access.agent_id ?? undefined, framework: runtime.access.framework ?? undefined,
-            }, 'read');
+            if (!asset || asset.type !== 'skill' || asset.status !== 'approved') continue;
+            const decision = await manager.decideAssetAccess(project_id, asset.asset_id, asset_access_for(runtime.access), 'read');
             if (decision.allowed) skills.push(skill);
         }
         return json_resource(uri, { project_id, skills, space: runtime.space.id, space_label: runtime.space.label });

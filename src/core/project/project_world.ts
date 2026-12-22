@@ -111,21 +111,48 @@ export const default_project_contract = (): ProjectMemoryContract => ({
     freshness_required: true,
 });
 
+export type project_world_level = 'tenant' | 'organization' | 'project' | project_world_kind;
+
+export const normalize_project_contract = (input?: Partial<ProjectMemoryContract> | null): ProjectMemoryContract => {
+    const normalized = default_project_contract();
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return normalized;
+    for (const key of Object.keys(normalized) as Array<keyof ProjectMemoryContract>) {
+        if (typeof input[key] === 'boolean') normalized[key] = input[key] as boolean;
+    }
+    return normalized;
+};
+
+// Tenant and organization worlds are shared hierarchy containers, not project-agent scope. Their
+// contracts keep user/team visibility and citation/freshness rules, but no project-agent capability.
+export const project_contract_for_level = (contract: Partial<ProjectMemoryContract> | undefined, level: project_world_level): ProjectMemoryContract => {
+    const normalized = normalize_project_contract(contract);
+    if (level !== 'tenant' && level !== 'organization') return normalized;
+    return {
+        ...normalized,
+        visible_to_project_agents: false,
+        use_for_code_generation: false,
+        use_for_planning: false,
+        use_for_debugging: false,
+        use_for_decision_making: false,
+    };
+};
+
 export const project_permission = (project_id: string): connector_permission => ({
     scope: 'project', user_ids: [], team_ids: [], project_ids: [project_id], source_id: null, inherited: true,
     raw: { project_id },
 });
 
 export function project_contract_to_memory(contract: ProjectMemoryContract, project_id: string): Partial<Contract> {
+    const normalized = normalize_project_contract(contract);
     return {
-        use_for_reasoning: contract.use_for_code_generation || contract.use_for_planning || contract.use_for_debugging || contract.use_for_decision_making,
-        use_for_personalization: contract.visible_to_user,
-        use_for_prediction: contract.use_for_planning,
+        use_for_reasoning: normalized.visible_to_project_agents && (normalized.use_for_code_generation || normalized.use_for_planning || normalized.use_for_debugging || normalized.use_for_decision_making),
+        use_for_personalization: normalized.visible_to_user || normalized.visible_to_team,
+        use_for_prediction: normalized.use_for_planning,
         use_for_associative_recall: true,
-        requires_grounding: contract.requires_source_citation,
-        expires_if_unconfirmed: contract.freshness_required,
+        requires_grounding: normalized.requires_source_citation,
+        expires_if_unconfirmed: normalized.freshness_required,
         privacy_level: 'private',
-        source_required: contract.requires_source_citation,
+        source_required: normalized.requires_source_citation,
         source_permission: {
             scope: 'project', user_ids: [], team_ids: [], project_ids: [project_id], source_id: null,
         },
@@ -134,20 +161,24 @@ export function project_contract_to_memory(contract: ProjectMemoryContract, proj
 
 export function project_hierarchy(config: project_config, contract: ProjectMemoryContract, at: number): planned_world[] {
     const organization_id = config.organization_id ?? config.tenant_id;
-    const contracts = project_contract_to_memory(contract, config.project_id);
+    const stored_contract = normalize_project_contract(contract);
+    // Each hierarchy level maps its own contract: shared tenant/organization worlds cannot expose
+    // project-agent reasoning, while the project root and its kind worlds carry the project contract.
+    const shared_contracts = project_contract_to_memory(project_contract_for_level(stored_contract, 'tenant'), config.project_id);
+    const project_contracts = project_contract_to_memory(project_contract_for_level(stored_contract, 'project'), config.project_id);
     const tenant_key = `tenant:${config.tenant_id}`;
     const organization_key = `organization:${organization_id}`;
     const project_key = `project:${config.project_id}`;
     return [
-        { key: tenant_key, name: config.tenant_id, parent_key: null, zone: 'mixed', contracts, metadata: { hierarchy: 'tenant', tenant_id: config.tenant_id }, created_at: at },
-        { key: organization_key, name: organization_id, parent_key: tenant_key, zone: 'mixed', contracts, metadata: { hierarchy: 'organization', tenant_id: config.tenant_id, organization_id }, created_at: at },
-        { key: project_key, name: config.name, parent_key: organization_key, zone: 'mixed', contracts, metadata: { hierarchy: 'project', tenant_id: config.tenant_id, organization_id, project_id: config.project_id, description: config.description ?? '' }, created_at: at },
+        { key: tenant_key, name: config.tenant_id, parent_key: null, zone: 'mixed', contracts: shared_contracts, metadata: { hierarchy: 'tenant', tenant_id: config.tenant_id }, created_at: at },
+        { key: organization_key, name: organization_id, parent_key: tenant_key, zone: 'mixed', contracts: shared_contracts, metadata: { hierarchy: 'organization', tenant_id: config.tenant_id, organization_id }, created_at: at },
+        { key: project_key, name: config.name, parent_key: organization_key, zone: 'mixed', contracts: project_contracts, metadata: { hierarchy: 'project', tenant_id: config.tenant_id, organization_id, project_id: config.project_id, description: config.description ?? '', contract: stored_contract }, created_at: at },
         ...project_world_kinds.map((kind): planned_world => ({
             key: `project:${config.project_id}:${kind}`,
             name: kind.replace(/_/g, ' '),
             parent_key: project_key,
             zone: kind === 'agent_sessions' ? 'endocortex' : 'mixed',
-            contracts,
+            contracts: project_contracts,
             metadata: { hierarchy: kind, tenant_id: config.tenant_id, organization_id, project_id: config.project_id },
             created_at: at,
         })),

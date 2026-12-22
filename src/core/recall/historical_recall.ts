@@ -73,9 +73,8 @@ export function historical_recall(query: HistoricalQuery, deps: HistoricalDeps):
         deps,
     );
 
-    // Step 4: query bitemporal candidates from the working set (superseded nodes
-    // remain here; historical recall does not require a cold scan for them).
-    const retrieved = deps.index.active_nodes(plan.world_ids);
+    // Historical reads also search compacted session turns outside the hot index.
+    const retrieved = deps.index.historical_nodes?.(plan.world_ids) ?? deps.index.active_nodes(plan.world_ids);
     const relevance = prepare_subject_relevance(plan.intent.terms, plan.resolved_entities);
 
     // Keep only candidates relevant to the query subject.
@@ -106,7 +105,7 @@ export function historical_recall(query: HistoricalQuery, deps: HistoricalDeps):
         agent_belief_count: timeline.agent_belief_at_time.length,
         current_truth_count: timeline.current_truth.length,
         chains: timeline.chains,
-        entries: timeline.entries,
+        entries: [...timeline.entries],
     };
 
     return { timeline, trace };

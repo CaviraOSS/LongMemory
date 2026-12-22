@@ -375,6 +375,19 @@ Cold-start import accepts a provider-neutral session with ordered system, user,
 assistant, and tool messages. It validates all messages and monotonic timestamps
 before writing, then stores each raw turn in the `agent_sessions` world with the
 original provider, agent, role, sequence, timestamp, tool call, and source ref.
+Imports of 32 or more turns compact the older turns in groups of eight while
+keeping the newest eight active. Individually ingested `session_turn` events
+with a `metadata.session_id` also compact when their active turn count reaches
+the threshold again. Supply a monotonic `metadata.session_sequence` to preserve
+turn order. Summaries use the existing extracted claims (at
+most 240 characters per turn), not an LLM-generated interpretation. Supersession edges
+link each summary to the original turns. Compacted turns leave the hot recall
+index but remain in the graph and SQLite for historical recall and explanation;
+the graph and archived index are still loaded into memory on startup.
+Set `session_compaction: false` in `project_memory_config` to disable this, or
+provide `threshold`, `retain`, `chunk_size`, and `max_chars_per_turn` to tune it.
+If compaction is interrupted, call `await projects.compactSession(project_id, session_id)`
+to resume it. Repeating the call after it completes does not duplicate summaries.
 
 ```ts
 await projects.importSession("longmemory", {

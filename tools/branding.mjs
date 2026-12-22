@@ -15,8 +15,9 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const repo_root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const repo_root = fileURLToPath(new URL('..', import.meta.url));
 
 // term -> safe 1:1 replacement, or null if it needs a human to rewrite the sentence.
 // `openmemory-js` / `openmemory-py` are intentionally excluded: they are the real,

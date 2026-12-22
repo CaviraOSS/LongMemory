@@ -13,7 +13,6 @@
  */
 
 
-import type { connector_list_params } from '../../core/connectors/connector.js';
 import type { SourceRef } from '../../core/connectors/source_document.js';
 import type { filesystem_transport_options } from '../transports/filesystem.js';
 import { local_file_connector } from './local_file_connector.js';
@@ -27,7 +26,7 @@ export class markdown_connector extends local_file_connector {
         super(options);
     }
 
-    override async listSources(params: connector_list_params = {}): Promise<SourceRef[]> {
-        return (await super.listSources(params)).filter((item) => /\.(md|mdx|markdown)$/i.test(String(item.metadata.path ?? item.title)));
+    protected override accept_sync_ref(item: SourceRef): boolean {
+        return /\.(md|mdx|markdown)$/i.test(String(item.metadata.path ?? item.title));
     }
 }

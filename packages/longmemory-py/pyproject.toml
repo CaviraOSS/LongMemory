@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "longmemory-sdk"
-version = "1.0.0"
+version = "2.1.5"
 description = "Zero-dependency Python client for the self-hosted LongMemory API"
 readme = "README.md"
 requires-python = ">=3.9"

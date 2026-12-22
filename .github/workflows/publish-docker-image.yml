@@ -28,6 +28,18 @@ jobs:
         steps:
             - uses: actions/checkout@v4
             - uses: docker/setup-buildx-action@v3
+            - name: Build image for smoke verification
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: ./Dockerfile
+                  load: true
+                  push: false
+                  tags: longmemory:verify
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+            - name: Smoke test image before publishing
+              run: bash tools/docker-smoke.sh longmemory:verify
             - uses: docker/login-action@v3
               with:
                   registry: ghcr.io

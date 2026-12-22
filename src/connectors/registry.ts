@@ -13,7 +13,7 @@
  */
 
 
-import { ConnectorRegistry } from '../core/connectors/connector_registry.js';
+import { ConnectorRegistry, type connector_registry_options } from '../core/connectors/connector_registry.js';
 import { configurable_connector } from './configurable_connector.js';
 import { docs_connector } from './docs/docs_connector.js';
 import { map_email_to_hydrograph, map_pdf_to_hydrograph } from './domain_mapper.js';
@@ -66,8 +66,7 @@ export const connector_definitions: connector_definition[] = [
     ...configurable_connector_definitions.filter((definition) => !built_in_connector_definitions.some((built_in) => built_in.id === definition.id)),
 ];
 
-export function create_connector_registry(): ConnectorRegistry {
-    const registry = new ConnectorRegistry();
+function register_builtin_connectors(registry: ConnectorRegistry): ConnectorRegistry {
     registry.register('youtube', () => new youtube_connector());
     registry.register('github', (config) => new github_connector(config as unknown as ConstructorParameters<typeof github_connector>[0]));
     registry.register('docs', () => new docs_connector());
@@ -97,4 +96,13 @@ export function create_connector_registry(): ConnectorRegistry {
     return registry;
 }
 
+export function create_connector_registry(options: connector_registry_options = {}): ConnectorRegistry {
+    return register_builtin_connectors(new ConnectorRegistry(options));
+}
+
 export const default_connector_registry = create_connector_registry();
+
+export function reset_connector_registry(registry: ConnectorRegistry = default_connector_registry): ConnectorRegistry {
+    registry.reset();
+    return register_builtin_connectors(registry);
+}

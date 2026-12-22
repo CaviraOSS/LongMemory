@@ -16,9 +16,10 @@
 import type { timeline_params } from '../../core/create_memory.js';
 import type { Timeline, TimelineEntry } from '../../core/recall/timeline_builder.js';
 import type { space_descriptor } from '../../control/space_catalog.js';
-import { asset_node_filter } from '../../mcp/security/permissions.js';
+import { map_bounded } from '../../mcp/tools/read_scope.js';
+import { strip_vectors } from '../../mcp/tools/recall_shape.js';
 import type { permission_context_input } from '../middleware/errors.js';
-import { default_permission } from './default_permission.js';
+import { narrow_permission } from './default_permission.js';
 import type { route_handler } from '../app.js';
 import { api_error } from '../middleware/errors.js';
 
@@ -101,39 +102,25 @@ const merge_timelines = (entries: TimelineEntry[], timelines: Timeline[]): Timel
     current_truth: unique_nodes(timelines.map((timeline) => timeline.current_truth)) as Timeline['current_truth'],
 });
 
-export const timeline_route: route_handler = async ({ config, query, runtime, identity, header_space }) => {
+export const timeline_route: route_handler = async ({ query, runtime, header_space }) => {
     const names = query.getAll('entity_names').flatMap((item) => item.split(',')).map((item) => item.trim()).filter(Boolean);
     const permission_user_id = query.get('permission_user_id') ?? undefined;
     const team_ids = query.getAll('permission_team_ids').flatMap((item) => item.split(',')).map((item) => item.trim()).filter(Boolean);
     const project_ids = query.getAll('permission_project_ids').flatMap((item) => item.split(',')).map((item) => item.trim()).filter(Boolean);
     const source_ids = query.getAll('permission_source_ids').flatMap((item) => item.split(',')).map((item) => item.trim()).filter(Boolean);
-    const allow_private = query.get('permission_allow_private') === 'true';
+    const allow_private = query.has('permission_allow_private') ? query.get('permission_allow_private') === 'true' : undefined;
+    if (query.has('permission_allow_private') && query.get('permission_allow_private') !== 'true' && query.get('permission_allow_private') !== 'false') {
+        throw new api_error(400, 'validation_error', 'permission_allow_private must be true or false');
+    }
     const has_permission_context = Boolean(permission_user_id || team_ids.length || project_ids.length || source_ids.length || query.has('permission_allow_private'));
     const permission_context: permission_context_input | undefined = has_permission_context ? {
         user_id: permission_user_id,
         team_ids: team_ids.length ? team_ids : undefined,
         project_ids: project_ids.length ? project_ids : undefined,
         source_ids: source_ids.length ? source_ids : undefined,
-        allow_private: allow_private || undefined,
+        allow_private: query.has('permission_allow_private') ? allow_private : undefined,
     } : undefined;
-    if (config.control_db_path && permission_user_id && permission_user_id !== identity.user_id) {
-        throw new api_error(403, 'identity_mismatch', 'user_id does not match the authenticated identity');
-    }
-    const narrowed = (space: space_descriptor): permission_context_input | undefined => {
-        const personal = space.id === 'personal';
-        const base = !permission_context ? default_permission(runtime)
-            : !config.control_db_path ? permission_context
-                : {
-                    ...permission_context,
-                    project_ids: permission_context.project_ids?.filter((id) => id === runtime.resolve_project_id()),
-                    source_ids: [],
-                    user_id: identity.user_id,
-                    team_ids: permission_context.team_ids?.filter((team_id) => new Set(identity.teams.map((team) => team.team_id)).has(team_id)),
-                    allow_private: permission_context.allow_private === true && personal ? true : undefined,
-                };
-        // Asset ACLs are server-side, so a caller-supplied permission context cannot drop them.
-        return { ...base, node_allowed: asset_node_filter(runtime.for_space(space.id).access) };
-    };
+    const narrowed = (space: space_descriptor): permission_context_input => narrow_permission(runtime, space, permission_context);
     const limit = page_integer(query, 'limit');
     const offset = page_integer(query, 'offset') ?? 0;
     const sector = query.get('sector') || undefined;
@@ -169,18 +156,17 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
     const scopes = runtime.read_scopes(requested);
 
     if (scopes === 'all') {
-        const results = [];
-        for (const space of runtime.spaces) {
-            const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space) });
-            results.push({ space, result });
-        }
+        const results = await map_bounded(runtime.spaces, 4, async (space) => ({
+            space,
+            result: await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space) }),
+        }));
         const entries = results.flatMap(({ result }) => result.timeline.entries);
         const spaces = results.map(({ space }) => ({ space: space.id, space_label: space.label }));
         if (summary || limit !== undefined) {
-            return { data: { ...project(merge_entries(entries)), space: 'all', spaces } };
+            return { data: strip_vectors({ ...project(merge_entries(entries)), space: 'all', spaces }) };
         }
         return {
-            data: {
+            data: strip_vectors({
                 space: 'all',
                 spaces,
                 timeline: merge_timelines(entries, results.map(({ result }) => result.timeline)),
@@ -194,12 +180,12 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
                     retrieved: results.reduce((total, { result }) => total + result.trace.retrieved, 0),
                     relevant: results.reduce((total, { result }) => total + result.trace.relevant, 0),
                 },
-            },
+            }),
         };
     }
 
     const space = scopes[0];
     const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space) });
     const data = project(result.timeline.entries) ?? result;
-    return { data: { ...data, space: space.id, space_label: space.label } };
+    return { data: strip_vectors({ ...data, space: space.id, space_label: space.label }) };
 };

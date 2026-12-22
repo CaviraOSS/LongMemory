@@ -13,11 +13,12 @@
  */
 
 
-import type { Connector, connector_config, connector_list_params, connector_sync_params } from '../core/connectors/connector.js';
+import type { Connector, connector_fetch_options, connector_list_params, connector_sync_params, connector_config } from '../core/connectors/connector.js';
 import { public_permission, type connector_permission } from '../core/connectors/permission.js';
 import type { SourceDocument, SourceRef, source_ref_kind } from '../core/connectors/source_document.js';
 import type { ConnectorSyncItem, HydrographImportPlan, connector_fetch_result, connector_map_context } from '../core/connectors/source_event.js';
 import { memory_cursor_store, type SyncCursor } from '../core/connectors/sync_cursor.js';
+import { hash_canonical } from '../core/hash/content_hash.js';
 import type { source_adapter, source_document, source_item, source_item_kind } from './transports/types.js';
 
 const kind_map: Record<source_item_kind, source_ref_kind> = {
@@ -37,9 +38,11 @@ export abstract class adapter_connector implements Connector {
 
     constructor(protected readonly adapter: source_adapter) {}
 
-    async connect(config: connector_config = {}): Promise<void> {
+    async connect(config: connector_config = {}, options: { signal?: AbortSignal } = {}): Promise<void> {
+        options.signal?.throwIfAborted();
         if (config.permission) this.permission = structuredClone(config.permission as connector_permission);
-        await this.adapter.connect(config.credentials as Record<string, string | undefined> | undefined);
+        await this.adapter.connect(config.credentials as Record<string, string | undefined> | undefined, { signal: options.signal });
+        options.signal?.throwIfAborted();
         this.connected = true;
     }
 
@@ -54,33 +57,64 @@ export abstract class adapter_connector implements Connector {
     }
 
     async listSources(params: connector_list_params = {}): Promise<SourceRef[]> {
-        if (!this.connected) await this.connect();
+        params.signal?.throwIfAborted();
+        if (!this.connected) await this.connect({}, { signal: params.signal });
         const page = await this.adapter.list({ limit: params.limit, cursor: params.cursor, since: params.since ? new Date(params.since).toISOString() : undefined, kinds: source_kinds(params.kinds) }, { signal: params.signal });
-        return page.items.map((item) => this.ref(item));
+        params.signal?.throwIfAborted();
+        return page.items.map((item) => this.ref(item)).filter((ref) => this.accept_sync_ref(ref));
     }
 
-    async fetchSource(ref: SourceRef): Promise<connector_fetch_result> {
-        const document = await this.adapter.fetch(ref.external_id);
+    protected accept_sync_ref(_ref: SourceRef): boolean { return true; }
+
+    protected sync_kind_groups(kinds: SourceRef['kind'][] | undefined): Array<source_item_kind[] | undefined> {
+        return [source_kinds(kinds)];
+    }
+
+    async fetchSource(ref: SourceRef, options: connector_fetch_options = {}): Promise<connector_fetch_result> {
+        options.signal?.throwIfAborted();
+        const document = await this.adapter.fetch(ref.external_id, { signal: options.signal });
+        options.signal?.throwIfAborted();
         return this.document(document);
     }
 
     async *sync(params: connector_sync_params): AsyncIterable<ConnectorSyncItem> {
-        const refs = await this.listSources({ limit: params.limit, since: params.since, kinds: params.kinds, signal: params.signal });
+        params.signal?.throwIfAborted();
+        if (!this.connected) await this.connect({}, { signal: params.signal });
+        const refs: SourceRef[] = [];
+        for (const kinds of this.sync_kind_groups(params.kinds)) {
+            let page_cursor: string | null = null;
+            const cursors = new Set<string>();
+            do {
+                params.signal?.throwIfAborted();
+                const page = await this.adapter.list({ limit: params.limit, cursor: page_cursor, since: params.since ? new Date(params.since).toISOString() : undefined, kinds }, { signal: params.signal });
+                params.signal?.throwIfAborted();
+                refs.push(...page.items.map((item) => this.ref(item)).filter((ref) => this.accept_sync_ref(ref)));
+                page_cursor = page.next_cursor;
+                if (page_cursor !== null) {
+                    if (cursors.has(page_cursor)) throw new Error(`connector listing repeated cursor: ${page_cursor}`);
+                    cursors.add(page_cursor);
+                }
+            } while (page_cursor !== null);
+        }
         const seen = new Set<string>();
         for (const ref of refs) {
             params.signal?.throwIfAborted();
             seen.add(ref.external_id);
             const prior = params.cursor?.items[ref.external_id] ?? null;
-            if (params.mode === 'incremental' && prior && ref.checksum && prior.checksum === ref.checksum) {
+            if (params.mode === 'incremental' && prior && !prior.deleted && ref.checksum && prior.checksum === ref.checksum
+                && prior.source_fingerprint === ref.metadata.sync_fingerprint && typeof prior.source_fingerprint === 'string') {
                 yield this.event('unchanged', ref, null, prior.checksum);
                 continue;
             }
-            const document = await this.fetchSource(ref) as SourceDocument;
-            const event = prior ? prior.checksum === document.checksum ? 'unchanged' : 'updated' : 'created';
+            const document = await this.fetchSource(ref, { signal: params.signal }) as SourceDocument;
+            const event = prior ? prior.checksum === document.checksum && prior.source_fingerprint === ref.metadata.sync_fingerprint ? 'unchanged' : 'updated' : 'created';
+            params.signal?.throwIfAborted();
             yield this.event(event, ref, document, prior?.checksum ?? null);
         }
-        if (params.mode === 'incremental' && params.cursor) {
+        params.signal?.throwIfAborted();
+        if (params.mode === 'incremental' && params.cursor && params.since === undefined && !params.kinds?.length) {
             for (const [external_id, prior] of Object.entries(params.cursor.items)) {
+                params.signal?.throwIfAborted();
                 if (seen.has(external_id) || prior.deleted) continue;
                 const ref: SourceRef = {
                     source_type: this.source_type, external_id, kind: 'document', title: external_id, url: null,
@@ -112,7 +146,8 @@ export abstract class adapter_connector implements Connector {
             version: item.etag,
             checksum: item.etag,
             updated_at: item.updated_at ? Date.parse(item.updated_at) : null,
-            metadata: { ...item.metadata, path: item.path, size: item.size, mime_type: item.mime_type, item_kind: item.kind },
+            metadata: { ...item.metadata, path: item.path, size: item.size, mime_type: item.mime_type, item_kind: item.kind,
+                sync_fingerprint: hash_canonical([item.id, item.name, item.uri, item.path, item.mime_type, item.etag, item.metadata, this.permission]) },
         };
     }
 

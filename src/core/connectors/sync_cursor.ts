@@ -19,6 +19,7 @@ export type sync_item_state = {
     node_ids: string[];
     synced_at: number;
     deleted: boolean;
+    source_fingerprint?: string;
 };
 
 export type SyncCursor = {

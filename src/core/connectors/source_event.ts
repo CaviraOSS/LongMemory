@@ -141,6 +141,7 @@ export type connector_map_context = {
     now: number;
     previous: { checksum: string; node_ids: string[]; version: string } | null;
     default_permission: connector_permission;
+    signal?: AbortSignal;
 };
 
 export type connector_fetch_result = SourceDocument | SourceEvent;

@@ -19,7 +19,7 @@ import Database from 'better-sqlite3';
 import { create_memory } from '../create_memory.js';
 import { create_hydro_edge } from '../memory/durable_graph.js';
 import { manual_provenance } from '../types/provenance.js';
-import { SqliteStore } from '../../stores/sqlite/sqlite_store.js';
+import { default_sqlite_store_factory, type MemoryStore } from '../store.js';
 import { clean_legacy_data } from './legacy_cleaner.js';
 import { read_legacy_source } from './legacy_reader.js';
 import type { migration_benchmark_result, migration_report } from './migration_report.js';
@@ -48,8 +48,21 @@ const relation_type = (value: string) => {
     return supported_relations.has(mapped) ? mapped : 'refers_to';
 };
 
+function open_migration_store(path: string, startup_integrity_check: boolean): MemoryStore {
+    return default_sqlite_store_factory({
+        path,
+        tenant_id: 'default',
+        user_id: 'default',
+        readonly: false,
+        file_must_exist: false,
+        startup_integrity_check,
+        sketch_operation_compaction_threshold: 512,
+        now: () => Date.now(),
+    });
+}
+
 async function benchmark_migration(path: string, imported_node_ids: string[]): Promise<migration_benchmark_result> {
-    const store = new SqliteStore(path, { startup_integrity_check: true });
+    const store = open_migration_store(path, true);
     const integrity = store.check_integrity();
     store.close();
     const memory = create_memory({ store: 'sqlite', db_path: path });
@@ -73,7 +86,7 @@ async function copy_hydrograph(from: string, to: string, started_at: number): Pr
     const memory = create_memory({ store: 'sqlite', db_path: to });
     const stats = await memory.getStats();
     await memory.close();
-    const store = new SqliteStore(to);
+    const store = open_migration_store(to, false);
     const node_ids = store.load_nodes().map((node) => node.id);
     const edge_ids = store.load_edges().map((edge) => edge.id);
     const world_ids = store.load_worlds().map((world) => world.id);
@@ -159,7 +172,7 @@ export async function migrate_legacy(options: legacy_migration_options): Promise
         const canonical = node_by_source.get(duplicate.canonical_id);
         if (canonical) node_by_source.set(duplicate.duplicate_id, canonical);
     }
-    const store = new SqliteStore(to, { startup_integrity_check: false });
+    const store = open_migration_store(to, false);
     try {
         for (const relation of clean.relations) {
             const from_id = node_by_source.get(clean.canonical_ids.get(relation.from) ?? relation.from);

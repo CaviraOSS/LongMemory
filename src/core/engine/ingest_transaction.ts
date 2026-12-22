@@ -13,7 +13,7 @@
  */
 
 
-import { InMemoryWorldDB } from '../grounding/worlddb_adapter.js';
+import type { WorldDBAdapter } from '../grounding/worlddb_adapter.js';
 import { MemorySketches } from '../math/sketches.js';
 import { DurableGraph } from '../memory/durable_graph.js';
 import { WorkingMemory } from '../memory/working_memory.js';
@@ -25,7 +25,7 @@ export type IngestTransactionStores = {
     graph: DurableGraph;
     resolver: EntityResolver;
     worlds: WorldGraph;
-    worlddb: InMemoryWorldDB;
+    worlddb: WorldDBAdapter;
     index: InMemoryRecallIndex;
     sketches: MemorySketches;
     working: WorkingMemory;
@@ -51,7 +51,7 @@ export class IngestTransaction {
             worlds: this.stores.worlds.checkpoint(),
             index: this.stores.index.checkpoint(),
             resolver: this.stores.resolver.checkpoint(),
-            worlddb: this.stores.worlddb.checkpoint(),
+            worlddb: this.stores.worlddb.checkpoint?.(),
             sketches: this.stores.sketches.checkpoint(),
             working: this.stores.working.checkpoint(),
         };
@@ -61,15 +61,16 @@ export class IngestTransaction {
             this.stores.worlds.commit(checkpoints.worlds);
             this.stores.index.commit(checkpoints.index);
             this.stores.resolver.commit(checkpoints.resolver);
-            this.stores.worlddb.commit(checkpoints.worlddb);
+            if (checkpoints.worlddb !== undefined) this.stores.worlddb.commit?.(checkpoints.worlddb);
             this.stores.sketches.commit(checkpoints.sketches);
+            this.stores.working.commit(checkpoints.working);
             return result;
         } catch (error) {
             this.stores.graph.rollback(checkpoints.graph);
             this.stores.worlds.rollback(checkpoints.worlds);
             this.stores.index.rollback(checkpoints.index);
             this.stores.resolver.rollback(checkpoints.resolver);
-            this.stores.worlddb.rollback(checkpoints.worlddb);
+            if (checkpoints.worlddb !== undefined) this.stores.worlddb.rollback?.(checkpoints.worlddb);
             this.stores.sketches.rollback(checkpoints.sketches);
             this.stores.working.rollback(checkpoints.working);
             throw new IngestTransactionError(error);

@@ -17,15 +17,16 @@ import { EdgeContext } from '../edges/edge_context.js';
 import { default_edge_registry, EdgeRegistry } from '../edges/edge_registry.js';
 import { insert_edge } from '../edges/edge_runtime.js';
 import { create_exocortex_fact, type GroundedFact } from '../grounding/exocortex.js';
-import { InMemoryWorldDB } from '../grounding/worlddb_adapter.js';
+import { InMemoryWorldDB, type WorldDBAdapter } from '../grounding/worlddb_adapter.js';
 import { resolve_multilingual_entity } from '../i18n/multilingual_entity_resolver.js';
 import { MemorySketches, type MemorySketchOperation } from '../math/sketches.js';
 import { consolidate_memories } from '../memory/consolidation.js';
 import { create_hydro_edge, create_hydro_node, DurableGraph } from '../memory/durable_graph.js';
+import { consolidation_group_key, MAX_CONSOLIDATION_GROUP_SIZE } from '../memory/pattern_detector.js';
 import { WorkingMemory } from '../memory/working_memory.js';
 import { InMemoryRecallIndex } from '../recall/candidate_selection.js';
 import { EntityResolver, type ResolveResult } from '../resolver/entity_resolver.js';
-import { default_contract, type Contract } from '../types/contract.js';
+import { default_contract, type AccessScope, type Contract, type PrivacyLevel, type SourcePermission } from '../types/contract.js';
 import type { HydroEdge } from '../types/hydro_edge.js';
 import type { HydroNode, HydroNodeInput } from '../types/hydro_node.js';
 import { default_node_state } from '../types/node_state.js';
@@ -70,7 +71,7 @@ export type IngestEngineOptions = {
     graph?: DurableGraph;
     resolver?: EntityResolver;
     worlds?: WorldGraph;
-    worlddb?: InMemoryWorldDB;
+    worlddb?: WorldDBAdapter;
     index?: InMemoryRecallIndex;
     sketches?: MemorySketches;
     working?: WorkingMemory;
@@ -80,10 +81,93 @@ export type IngestEngineOptions = {
     vector_dimension?: number;
 };
 
-const result_sketch_operations = new WeakMap<IngestResult, readonly MemorySketchOperation[]>();
+// Symbol.for keeps the operations visible even when core and store modules are loaded
+// through different module systems (ESM import vs. createRequire).
+const sketch_operations_symbol = Symbol.for('longmemory.ingest.sketch_operations');
 
 export function sketch_operations_for(result: IngestResult): readonly MemorySketchOperation[] {
-    return result_sketch_operations.get(result) ?? [];
+    return (Reflect.get(result, sketch_operations_symbol) as readonly MemorySketchOperation[] | undefined) ?? [];
+}
+
+const boolean_contract_fields = [
+    'use_for_reasoning',
+    'use_for_personalization',
+    'use_for_prediction',
+    'use_for_emotional_context',
+    'use_for_associative_recall',
+    'requires_grounding',
+    'expires_if_unconfirmed',
+    'source_required',
+    'preserve_exact_language',
+    'translation_allowed',
+    'transliteration_allowed',
+] as const;
+const privacy_levels = new Set<string>(['public', 'private', 'sensitive', 'secret']);
+const access_scopes = new Set<string>(['public', 'private', 'project', 'team', 'user_only', 'source_restricted']);
+
+function invalid_contract(detail: string): Error {
+    return new Error(`invalid contract: ${detail}`);
+}
+
+export function normalize_source_permission(value: unknown, field = 'source_permission'): SourcePermission | null {
+    if (value === null || value === undefined) return null;
+    if (typeof value !== 'object' || Array.isArray(value)) throw invalid_contract(`${field} must be an object or null`);
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.scope !== 'string' || !access_scopes.has(raw.scope)) {
+        throw invalid_contract(`${field}.scope must be a valid access scope`);
+    }
+    const strings = (key: 'user_ids' | 'team_ids' | 'project_ids'): string[] => {
+        const candidate = raw[key];
+        // Missing arrays are normalized fail-closed (empty = nobody matches) instead of
+        // poisoning gates with TypeError; wrong types are rejected before persistence.
+        if (candidate === undefined) return [];
+        if (!Array.isArray(candidate) || !candidate.every((item) => typeof item === 'string')) {
+            throw invalid_contract(`${field}.${key} must be an array of strings`);
+        }
+        return [...candidate];
+    };
+    const source_id = raw.source_id;
+    if (source_id !== undefined && source_id !== null && typeof source_id !== 'string') {
+        throw invalid_contract(`${field}.source_id must be a string or null`);
+    }
+    return {
+        scope: raw.scope as AccessScope,
+        user_ids: strings('user_ids'),
+        team_ids: strings('team_ids'),
+        project_ids: strings('project_ids'),
+        source_id: typeof source_id === 'string' ? source_id : null,
+    };
+}
+
+export function normalize_contract_override(input: unknown): Partial<Contract> {
+    if (input === undefined) return {};
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+        throw invalid_contract('override must be an object');
+    }
+    const raw = input as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const field of boolean_contract_fields) {
+        if (raw[field] === undefined) continue;
+        if (typeof raw[field] !== 'boolean') throw invalid_contract(`${field} must be a boolean`);
+        out[field] = raw[field];
+    }
+    if (raw.privacy_level !== undefined) {
+        if (typeof raw.privacy_level !== 'string' || !privacy_levels.has(raw.privacy_level)) {
+            throw invalid_contract('privacy_level must be public, private, sensitive, or secret');
+        }
+        out.privacy_level = raw.privacy_level as PrivacyLevel;
+    }
+    if (raw.max_valid_duration !== undefined) {
+        const duration = raw.max_valid_duration;
+        if (duration !== null && (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0)) {
+            throw invalid_contract('max_valid_duration must be a non-negative finite number or null');
+        }
+        out.max_valid_duration = duration;
+    }
+    if (raw.source_permission !== undefined) {
+        out.source_permission = normalize_source_permission(raw.source_permission);
+    }
+    return out as Partial<Contract>;
 }
 
 function relation_edge(type: string, from: string, to: string, at: number): HydroEdge {
@@ -113,7 +197,7 @@ export class IngestEngine {
     readonly graph: DurableGraph;
     readonly resolver: EntityResolver;
     readonly worlds: WorldGraph;
-    readonly worlddb: InMemoryWorldDB;
+    readonly worlddb: WorldDBAdapter;
     readonly index: InMemoryRecallIndex;
     readonly sketches: MemorySketches;
     readonly working: WorkingMemory;
@@ -125,14 +209,17 @@ export class IngestEngine {
     private readonly grounding_nodes = new Map<string, string>();
     private readonly conversation_nodes = new Map<string, HydroNode[]>();
     private readonly conversation_members = new Set<string>();
+    private readonly consolidation_groups = new Map<string, HydroNode[]>();
+    private readonly consolidation_group_keys = new Map<string, string>();
+    private consolidation_groups_revision = -1;
     private relationship_graph_revision = -1;
 
     constructor(options: IngestEngineOptions = {}) {
         this.now = options.now ?? (() => Date.now());
         const at = this.now();
         this.graph = options.graph ?? new DurableGraph();
-        this.resolver = options.resolver ?? new EntityResolver({ now: at });
-        this.worlds = options.worlds ?? new WorldGraph({ now: at, dim: options.vector_dimension ?? 8 });
+        this.resolver = options.resolver ?? new EntityResolver({ now: () => this.now() });
+        this.worlds = options.worlds ?? new WorldGraph({ now: () => this.now(), dim: options.vector_dimension ?? 8 });
         this.worlddb = options.worlddb ?? new InMemoryWorldDB(this.now);
         this.index = options.index ?? new InMemoryRecallIndex([]);
         this.sketches = options.sketches ?? new MemorySketches({ vector_dimension: options.vector_dimension ?? 8 });
@@ -141,7 +228,6 @@ export class IngestEngine {
         this.auto_consolidate = options.auto_consolidate ?? false;
         const existing_root = this.worlds.world_list().find((world) => world.parent_world_id === null);
         this.root_world_id = existing_root?.id ?? this.worlds.create_world({ name: 'Memory', zone: 'mixed', at }).id;
-        this.rebuild_relationship_indexes();
     }
 
     ingest(event: MemoryEvent): IngestResult {
@@ -163,36 +249,29 @@ export class IngestEngine {
 
         trace.push({ step: 1, name: 'accept', detail: `accepted raw event ${event.id ?? '(content-addressed)'}` });
 
-        const working_entry = this.working.push(event, at);
-        trace.push({ step: 2, name: 'working_memory', detail: `buffered sequence ${working_entry.sequence}` });
-
         const parsed = parse_perception(event, at);
-        trace.push({ step: 3, name: 'parse', detail: `${parsed.entities.length} entities, ${parsed.claims.length} claims, zone ${parsed.zone}` });
-
-        // Rule 1: resolution happens before node creation or durable graph write.
-        const resolved = parsed.entities.map((mention) => ({ mention, result: resolve_multilingual_entity(this.resolver, mention) }));
-        trace.push({ step: 4, name: 'entity_resolution', detail: resolved.map((item) => `${item.mention.name}->${item.result.entity.id}`).join(', ') || 'no entities' });
+        trace.push({ step: 2, name: 'parse', detail: `${parsed.entities.length} entities, ${parsed.claims.length} claims, zone ${parsed.zone}` });
 
         const facets = extract_facets(parsed);
-        trace.push({ step: 5, name: 'facets', detail: Object.entries(facets).filter(([, value]) => value !== null).map(([name]) => name).join(', ') });
+        trace.push({ step: 3, name: 'facets', detail: Object.entries(facets).filter(([, value]) => value !== null).map(([name]) => name).join(', ') });
 
         const world = this.select_world(parsed);
-        trace.push({ step: 6, name: 'world', detail: `${world.name} (${world.id})` });
+        trace.push({ step: 4, name: 'world', detail: `${world.name} (${world.id})` });
 
         const fact = parsed.zone === 'exocortex' ? this.create_fact(parsed) : null;
         const grounding = this.find_grounding(parsed, fact);
         const contract = this.contract_for(parsed, world, grounding !== null);
-        const draft = this.create_node(parsed, facets, world, contract, fact, grounding,
-            resolved.map(({ mention, result }) => ({ id: result.entity.id, name: result.entity.canonical_name, mention: mention.name })));
-        trace.push({ step: 7, name: 'node_staged', detail: `${draft.id} created after entity resolution` });
 
-        const existing = this.graph.get_node(draft.id);
+        // Node identity/content hash excludes metadata, so the duplicate check can run before
+        // working memory and entity resolution mutate anything.
+        const identity_draft = this.create_node(parsed, facets, world, contract, fact, grounding, []);
+        const existing = this.graph.get_node(identity_draft.id);
         if (existing) {
-            if (existing.content_hash !== draft.content_hash || existing.world.world_id !== draft.world.world_id
+            if (existing.content_hash !== identity_draft.content_hash || existing.world.world_id !== identity_draft.world.world_id
                 || (existing.metadata.user_id ?? existing.provenance.created_by) !== parsed.event.user_id) {
-                throw new Error(`ingest: refusing identity or scope change for ${draft.id}`);
+                throw new Error(`ingest: refusing identity or scope change for ${identity_draft.id}`);
             }
-            trace.push({ step: 14, name: 'memory_diff', detail: 'existing durable event reused; lifecycle preserved' });
+            trace.push({ step: 5, name: 'memory_diff', detail: 'existing durable event reused; lifecycle preserved' });
             return {
                 node: existing, changed_nodes: [], nodes: [], edges: [], trace,
                 diff: {
@@ -202,10 +281,23 @@ export class IngestEngine {
                 },
             };
         }
-        if (fact) this.worlddb.upsert(fact);
+
+        const working_entry = this.working.push(event, at);
+        trace.push({ step: 5, name: 'working_memory', detail: `buffered sequence ${working_entry.sequence}` });
+
+        // Rule 1: resolution happens before node creation or durable graph write.
+        const resolved = parsed.entities.map((mention) => ({ mention, result: resolve_multilingual_entity(this.resolver, mention) }));
+        trace.push({ step: 6, name: 'entity_resolution', detail: resolved.map((item) => `${item.mention.name}->${item.result.entity.id}`).join(', ') || 'no entities' });
+
+        const draft = this.create_node(parsed, facets, world, contract, fact, grounding,
+            resolved.map(({ mention, result }) => ({ id: result.entity.id, name: result.entity.canonical_name, mention: mention.name })));
+        trace.push({ step: 7, name: 'node_staged', detail: `${draft.id} created after entity resolution` });
+
+        if (fact) this.worlddb.upsert?.(fact);
         const staged_edges = this.relationships_for(draft, parsed, grounding);
+        if (this.auto_consolidate) this.ensure_consolidation_groups();
         const context_nodes = this.auto_consolidate
-            ? this.graph.node_list()
+            ? this.consolidation_context_nodes(draft, staged_edges)
             : [...new Set(staged_edges.flatMap((edge) => [edge.from, edge.to]))]
                 .flatMap((id) => this.graph.get_node(id) ?? []);
         const context = new EdgeContext({ now: at, nodes: context_nodes });
@@ -225,6 +317,8 @@ export class IngestEngine {
                 now: at,
                 contradictions: context.unresolved_contradictions(),
                 worlddb: this.worlddb,
+                node_exists: (id) => this.graph.has_node(id),
+                edge_exists: (id) => this.graph.get_edge(id) !== undefined,
             });
             for (const node of consolidated.memories) {
                 context.add_node(node);
@@ -246,12 +340,21 @@ export class IngestEngine {
         for (const node of changed_nodes) this.graph.apply_node_version(node);
         for (const edge of staged_edges) this.graph.add_edge(edge);
         for (const node of changed_nodes) this.index.add(node);
-        this.worlds.add_node_to_world(world.id, draft.id);
-        for (const id of consolidated_ids) this.worlds.add_node_to_world(world.id, id);
-        for (const edge of staged_edges) this.worlds.add_edge_to_world(world.id, edge.id);
+        for (const node of changed_nodes) this.worlds.add_node_to_world(node.world.world_id, node.id, { at });
+        for (const edge of staged_edges) {
+            const source_world_id = this.graph.get_node(edge.from)?.world.world_id ?? world.id;
+            this.worlds.add_edge_to_world(source_world_id, edge.id, { at });
+        }
         this.apply_sketch_operations(sketch_operations);
         for (const node of changed_nodes) this.register_relationship_node(node);
         this.relationship_graph_revision = this.graph.revision;
+        if (this.auto_consolidate) this.update_consolidation_groups(changed_nodes);
+
+        const affected_world_ids = [...new Set([
+            world.id,
+            ...changed_nodes.map((node) => node.world.world_id),
+            ...staged_edges.map((edge) => this.graph.get_node(edge.from)?.world.world_id).filter((id): id is string => id !== undefined),
+        ])];
 
         const committed = this.graph.get_node(draft.id) as HydroNode;
         const diff: MemoryDiff = {
@@ -259,14 +362,14 @@ export class IngestEngine {
             updated_node_ids: updated,
             created_edge_ids: created_edges.map((edge) => edge.id),
             resolved_entities: resolved.map((item) => ({ mention: item.mention.name, id: item.result.entity.id, action: item.result.action })),
-            world_ids: [world.id],
+            world_ids: affected_world_ids,
             worlddb_refs: fact ? [fact.ref] : grounding ? [grounding.ref] : [],
             index_updates: [...new Set([...created, ...updated])],
             sketch_updates: [
                 ...resolved.map((item) => `entities:${item.result.entity.id}`),
                 ...(parsed.event.tags ?? []).map((tag) => `tags:${tag}`),
                 ...staged_edges.map((edge) => `relations:${edge.type}`),
-                `worlds:${world.id}`,
+                ...affected_world_ids.map((id) => `worlds:${id}`),
                 ...parsed.claims.map((claim) => `patterns:${claim.topic}`),
             ],
             consolidated_node_ids: consolidated_ids,
@@ -281,7 +384,10 @@ export class IngestEngine {
             diff,
             trace,
         };
-        result_sketch_operations.set(result, sketch_operations);
+        Object.defineProperty(result, sketch_operations_symbol, {
+            value: sketch_operations,
+            enumerable: false,
+        });
         return result;
     }
 
@@ -323,12 +429,16 @@ export class IngestEngine {
     private contract_for(parsed: ParsedPerception, world: World, grounded: boolean): Contract {
         const inherited = this.worlds.resolve_contracts(world.id);
         const factual = parsed.claims.some((claim) => claim.kind === 'fact');
-        return {
+        const merged: Contract = {
             ...default_contract(),
             ...inherited,
             requires_grounding: parsed.zone === 'endocortex' && factual ? true : inherited.requires_grounding,
             source_required: parsed.zone === 'exocortex' || grounded || inherited.source_required,
-            ...parsed.event.contract,
+            ...normalize_contract_override(parsed.event.contract),
+        };
+        return {
+            ...merged,
+            source_permission: normalize_source_permission(merged.source_permission, 'contract.source_permission'),
         };
     }
 
@@ -508,6 +618,78 @@ export class IngestEngine {
             this.register_relationship_node(node);
         }
         this.relationship_graph_revision = this.graph.revision;
+    }
+
+    private ensure_consolidation_groups(): void {
+        if (this.consolidation_groups_revision === this.graph.revision) return;
+        this.consolidation_groups.clear();
+        this.consolidation_group_keys.clear();
+        const nodes = this.graph.node_list().sort((left, right) => left.id.localeCompare(right.id));
+        for (const node of nodes) {
+            const key = consolidation_group_key(node);
+            if (key === null) continue;
+            const group = this.consolidation_groups.get(key) ?? [];
+            this.insert_consolidation_member(group, node);
+            this.consolidation_groups.set(key, group);
+            this.consolidation_group_keys.set(node.id, key);
+        }
+        this.consolidation_groups_revision = this.graph.revision;
+    }
+
+    private consolidation_context_nodes(draft: HydroNode, staged_edges: readonly HydroEdge[]): HydroNode[] {
+        const nodes = new Map<string, HydroNode>();
+        const add = (node: HydroNode | null | undefined): void => {
+            if (node && !nodes.has(node.id)) nodes.set(node.id, node);
+        };
+        add(draft);
+        for (const edge of staged_edges) {
+            add(this.graph.get_node(edge.from));
+            add(this.graph.get_node(edge.to));
+        }
+        const group_key = consolidation_group_key(draft);
+        if (group_key !== null) {
+            for (const node of this.consolidation_groups.get(group_key) ?? []) add(node);
+        }
+        return [...nodes.values()];
+    }
+
+    private update_consolidation_groups(changed_nodes: readonly HydroNode[]): void {
+        for (const node of changed_nodes) {
+            const previous_key = this.consolidation_group_keys.get(node.id);
+            if (previous_key !== undefined) {
+                const previous_group = this.consolidation_groups.get(previous_key);
+                if (previous_group) {
+                    const index = previous_group.findIndex((item) => item.id === node.id);
+                    if (index >= 0) previous_group.splice(index, 1);
+                    if (previous_group.length === 0) this.consolidation_groups.delete(previous_key);
+                }
+                this.consolidation_group_keys.delete(node.id);
+            }
+            const next_key = consolidation_group_key(node);
+            if (next_key === null) continue;
+            const group = this.consolidation_groups.get(next_key) ?? [];
+            this.insert_consolidation_member(group, node);
+            this.consolidation_groups.set(next_key, group);
+            this.consolidation_group_keys.set(node.id, next_key);
+        }
+        this.consolidation_groups_revision = this.graph.revision;
+    }
+
+    private insert_consolidation_member(group: HydroNode[], node: HydroNode): void {
+        const existing = group.findIndex((item) => item.id === node.id);
+        if (existing >= 0) {
+            group[existing] = node;
+        } else {
+            let low = 0;
+            let high = group.length;
+            while (low < high) {
+                const middle = (low + high) >>> 1;
+                if (group[middle].id.localeCompare(node.id) < 0) low = middle + 1;
+                else high = middle;
+            }
+            group.splice(low, 0, node);
+        }
+        if (group.length > MAX_CONSOLIDATION_GROUP_SIZE) group.length = MAX_CONSOLIDATION_GROUP_SIZE;
     }
 
     private sketch_operations(

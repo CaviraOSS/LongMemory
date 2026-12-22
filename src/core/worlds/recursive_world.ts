@@ -98,7 +98,7 @@ class incremental_map_digest {
 }
 
 export type WorldGraphOptions = {
-    now?: number;
+    now?: number | (() => number);
 
     dim?: number;
 
@@ -129,21 +129,30 @@ export class WorldGraph {
     private readonly checkpoints = new Set<world_graph_checkpoint>();
 
     readonly now: number;
+    private readonly clock: () => number;
     readonly dim: number;
     private readonly node_vector: (node_id: string) => number[] | null;
     private readonly embedding_weights?: WorldEmbeddingWeights;
 
     constructor(options: WorldGraphOptions = {}) {
-        this.now = options.now ?? Date.now();
+        if (typeof options.now === 'function') {
+            this.clock = options.now;
+            this.now = options.now();
+        } else {
+            this.now = options.now ?? Date.now();
+            this.clock = () => this.now;
+        }
         this.dim = options.dim ?? 8;
         this.node_vector = options.node_vector ?? (() => null);
         this.embedding_weights = options.embedding_weights;
     }
 
-
+    private current_time(): number {
+        return this.clock();
+    }
 
     create_world(input: WorldInput, options: { defer_hash?: boolean } = {}): World {
-        const at = input.at ?? this.now;
+        const at = input.at ?? this.current_time();
         const world: World = {
             id: `world:${hash_canonical([slug(input.name), input.parent_world_id ?? null, at]).slice(0, 16)}`,
             name: input.name,
@@ -166,7 +175,7 @@ export class WorldGraph {
         const normalized_name = world.name.toLowerCase();
         if (!this.world_ids_by_name.has(normalized_name)) this.world_ids_by_name.set(normalized_name, world.id);
         this.initialize_membership(world);
-        if (!options.defer_hash) this.recompute_world_hash(world.id);
+        if (!options.defer_hash) this.recompute_world_hash(world.id, at);
         return world;
     }
 
@@ -180,15 +189,16 @@ export class WorldGraph {
         this.track_world(parent.id);
         parent.child_world_ids.push(child.id);
         if (!options.defer_hash) {
+            const at = input.at ?? child.created_at;
             this.require_child_digest(parent.id).set(child.id, child.content_hash);
-            this.propagate_from(parent.id);
+            this.propagate_from(parent.id, at);
         }
         return child;
     }
 
     // ---- membership ------------------------------------------------------
 
-    add_node_to_world(world_id: string, node_id: string, opts: { primary?: boolean } = {}): void {
+    add_node_to_world(world_id: string, node_id: string, opts: { primary?: boolean; at?: number } = {}): void {
         const world = this.require_world(world_id);
         this.track_world(world_id);
         const primary = opts.primary ?? true;
@@ -196,26 +206,40 @@ export class WorldGraph {
         if (changed) world.node_refs.push(node_id);
         if (primary) {
             const from = this.primary_worlds.get(node_id) ?? null;
-            this.track_primary(node_id);
-            this.primary_worlds.set(node_id, world_id);
-            this.placement_history.push({ node_id: node_id, from_world_id: from, to_world_id: world_id, at: this.now });
+            // Re-adding an already-primary node must not fabricate a placement history event.
+            if (from !== world_id) {
+                this.track_primary(node_id);
+                this.primary_worlds.set(node_id, world_id);
+                this.placement_history.push({
+                    node_id: node_id,
+                    from_world_id: from,
+                    to_world_id: world_id,
+                    at: opts.at ?? this.current_time(),
+                });
+            }
         }
-        if (changed) this.propagate_from(world_id);
+        if (changed) this.propagate_from(world_id, opts.at);
     }
 
-    add_edge_to_world(world_id: string, edge_id: string): void {
+    add_edge_to_world(world_id: string, edge_id: string, opts: { at?: number } = {}): void {
         const world = this.require_world(world_id);
         this.track_world(world_id);
         if (this.require_edge_digest(world_id).add(edge_id)) {
             world.edge_refs.push(edge_id);
-            this.propagate_from(world_id);
+            this.propagate_from(world_id, opts.at);
         }
     }
 
     /** Move a node's primary placement, keeping the prior placement in history. */
-    move_node_between_worlds(node_id: string, from_world_id: string, to_world_id: string): WorldPlacement {
+    move_node_between_worlds(
+        node_id: string,
+        from_world_id: string,
+        to_world_id: string,
+        at?: number | { at?: number },
+    ): WorldPlacement {
         const from = this.require_world(from_world_id);
         const to = this.require_world(to_world_id);
+        const timestamp = typeof at === 'number' ? at : at?.at ?? this.current_time();
         this.track_world(from.id);
         this.track_world(to.id);
         this.track_primary(node_id);
@@ -228,12 +252,12 @@ export class WorldGraph {
             node_id: node_id,
             from_world_id: from.id,
             to_world_id: to.id,
-            at: this.now,
+            at: timestamp,
         };
         this.placement_history.push(entry);
 
-        this.propagate_from(from.id);
-        this.propagate_from(to.id);
+        this.propagate_from(from.id, timestamp);
+        this.propagate_from(to.id, timestamp);
         return entry;
     }
 
@@ -253,7 +277,11 @@ export class WorldGraph {
     }
 
     placement_history_for(node_id: string): WorldPlacement[] {
-        return this.placement_history.filter((p) => p.node_id === node_id);
+        return this.placement_history.filter((p) => p.node_id === node_id).map((placement) => ({ ...placement }));
+    }
+
+    placement_history_list(): WorldPlacement[] {
+        return this.placement_history.map((placement) => ({ ...placement }));
     }
 
     world_list(): World[] {
@@ -357,7 +385,7 @@ export class WorldGraph {
 
     // ---- hashing + embedding --------------------------------------------
 
-    recompute_world_hash(world_id: string): string {
+    recompute_world_hash(world_id: string, at = this.current_time()): string {
         const world = this.require_world(world_id);
         this.track_world(world_id);
         const projection = {
@@ -373,7 +401,7 @@ export class WorldGraph {
             edge_refs_hash: this.require_edge_digest(world_id).digest(),
         };
         world.content_hash = hash_canonical(projection);
-        world.updated_at = this.now;
+        world.updated_at = at;
         return world.content_hash;
     }
 
@@ -455,12 +483,12 @@ export class WorldGraph {
     }
 
     /** Recompute hashes from a world up to the root so parents pick up changes. */
-    private propagate_from(world_id: string): void {
+    private propagate_from(world_id: string, at?: number): void {
         let current: string | null = world_id;
         const seen = new Set<string>();
         while (current && !seen.has(current)) {
             seen.add(current);
-            const hash = this.recompute_world_hash(current);
+            const hash = this.recompute_world_hash(current, at);
             const parent_id: string | null = this.worlds.get(current)?.parent_world_id ?? null;
             if (parent_id) this.require_child_digest(parent_id).set(current, hash);
             current = parent_id;

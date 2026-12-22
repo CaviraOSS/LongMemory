@@ -37,6 +37,11 @@ export const benchmark_defaults = {
         answer_accuracy_min: 0.8,
         stale_leakage_max: 0.15,
         failed_questions_max: 0,
+        // Deterministic/high-margin resource budgets: catches order-of-magnitude regressions
+        // without turning slow CI runners into flaky failures.
+        search_p95_ms_max: 1_000,
+        max_search_payload_bytes: 1_048_576,
+        rss_bytes_max: 1_073_741_824,
     },
 };
 

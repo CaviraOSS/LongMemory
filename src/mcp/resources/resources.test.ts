@@ -54,7 +54,7 @@ const fixture = () => {
     const identity: catalog_identity = auth.identity;
     return {
         catalog, identity,
-        runtime: new mcp_runtime({ catalog, identity, tenant_id: 'default', space_explicit: false }),
+        runtime: new mcp_runtime({ catalog, identity, tenant_id: 'default', space_explicit: false, agent_id: 'agent-1' }),
         close: async () => {
             await catalog.close();
             db.close();

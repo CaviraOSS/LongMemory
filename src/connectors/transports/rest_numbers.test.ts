@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rest_transport } from './rest.js';
 
+const resolve_hostname = async () => [{ address: '140.82.112.5', family: 4 }];
+
 const transport = (payload: unknown) => new rest_transport({
     id: 'notes',
     display_name: 'Notes',
@@ -11,6 +13,7 @@ const transport = (payload: unknown) => new rest_transport({
     fields: { size: 'bytes' },
     requests_per_second: 1_000,
     fetch: async () => Response.json(payload),
+    outbound: { resolve_hostname },
 });
 
 test('a total of 0 and a size of 0 are kept, not reported as unknown', async () => {

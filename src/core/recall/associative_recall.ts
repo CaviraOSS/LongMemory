@@ -91,6 +91,8 @@ export const default_associative_weights: AssociativeScoringWeights = {
 export type AssociativeDeps = RecallDeps & {
 
     edges?: readonly HydroEdge[];
+    refers_to_edges?: readonly HydroEdge[];
+    supersedes_edges?: readonly HydroEdge[];
     decay_policy?: Partial<decay_policy>;
 };
 
@@ -343,17 +345,17 @@ function is_emotional(node: HydroNode): boolean {
 const exception_query_re = /\b(?:all|always|any|ever|every|never|none|only|smoothly|without (?:a )?(?:problem|issue))\b/i;
 const exception_evidence_terms = ['except', 'fail', 'failed', 'failure', 'problem', 'issue', 'tough', 'challenge', 'difficult', 'disappointed', 'disappointing', 'wrong', 'weird', 'broke', 'broken', 'unable'] as const;
 const exception_evidence_tokens = new Set(exception_evidence_terms.flatMap(recall_tokens));
+const ignored_polarity_terms = new Set(['all', 'always', 'any', 'ever', 'every', 'never', 'none', 'only', 'smooth', 'without']);
 
-function polarity_relevance(node: HydroNode, enabled: boolean, query_terms: readonly string[]): number {
+function polarity_relevance(node: HydroNode, enabled: boolean, query_terms: ReadonlySet<string>): number {
     if (!enabled) return 0;
     const evidence_terms = new Set(recall_tokens(`${node.content.raw} ${node.content.summary}`));
     const failure_strength = [...exception_evidence_tokens].reduce((sum, term) => sum + Number(evidence_terms.has(term)), 0);
     if (failure_strength === 0) return 0;
-    const ignored = new Set(['all', 'always', 'any', 'ever', 'every', 'never', 'none', 'only', 'smooth', 'without']);
     const document = recall_document(node);
     let overlap = 0;
-    for (const term of new Set(query_terms)) {
-        if (!ignored.has(term) && document.frequencies.has(term)) overlap++;
+    for (const term of query_terms) {
+        if (document.frequencies.has(term)) overlap++;
     }
     return overlap >= 2 ? Math.min(1, failure_strength / 3) : 0;
 }
@@ -568,7 +570,8 @@ export function associative_recall(
     const emotional_query = /\b(?:feel|feeling|felt|emotion|emotional|happy|sad|afraid|anxious|angry|love|hate|mood)\b/i.test(query.text);
     const recommendation_query = /\b(?:recommend|recommendation|suggest|suggestion|personalize|tailor)\b/i.test(query.text);
     const exception_query = exception_query_re.test(query.text);
-
+    const query_tokens = recall_tokens(query.text);
+    const polarity_query_terms = new Set(exception_query ? query_tokens.filter((term) => !ignored_polarity_terms.has(term)) : []);
 
     const plan_query: RecallQuery = {
         text: query.text,
@@ -579,15 +582,15 @@ export function associative_recall(
         vector: query.vector,
     };
     const plan = plan_strict_recall(plan_query, deps);
-    const query_vector = query.vector ?? deps.embed_query?.(query.text) ?? null;
+    const query_vector = query.vector !== undefined ? query.vector : deps.embed_query?.(query.text) ?? null;
 
-    const retrieved = deps.index.active_nodes(plan.world_ids);
-
-
+    const retrieved_iterator = deps.index.iterate_active_nodes?.(plan.world_ids) ?? deps.index.active_nodes(plan.world_ids);
+    let retrieved_count = 0;
 
     const admitted: HydroNode[] = [];
     const candidates: AssociativeCandidateTrace[] = [];
-    for (const node of retrieved) {
+    for (const node of retrieved_iterator) {
+        retrieved_count++;
         const gate_ctx: GateContext = { now: at, thresholds: { min_confidence: min_confidence }, permission_context: query.permission_context };
         const gate = can_use_in_associative_recall(node, gate_ctx);
         if (gate.allowed) {
@@ -681,7 +684,7 @@ export function associative_recall(
         recency_scores[node_index] = plan.intent.temporal === 'latest'
             ? observed_position
             : plan.intent.temporal === 'earliest' ? 1 - observed_position : 0;
-        polarity_scores[node_index] = polarity_relevance(node, exception_query, recall_tokens(query.text));
+        polarity_scores[node_index] = polarity_relevance(node, exception_query, polarity_query_terms);
         entity_gates[node_index] = plan.resolved_entities.length === 0 ? 1 : 0.35 + 0.65 * sigmoid(8 * (entity - 0.5));
     }
 
@@ -726,7 +729,7 @@ export function associative_recall(
 
     // Steps 1-7: combine every signal per admitted node.
     const limit = query.k == null ? null : Math.max(0, query.k);
-    const rerank_query = prepare_rerank_query(recall_tokens(query.text));
+    const rerank_query = prepare_rerank_query(query_tokens);
     const calendar = policy.flags.calendar_rerank ? query_calendar_window(query.text) : null;
     const candidate_limit = limit === null || limit === 0 || rerank_query.terms.length === 0
         ? limit : Math.max(limit, rerank_depth);
@@ -818,6 +821,9 @@ export function associative_recall(
     }
 
     if (limit === null) ranked_entries.sort((left, right) => right.item.score - left.item.score || left.order - right.order);
+    const order_by_item = new Map<AssociativeItem, number>(ranked_entries.map((entry) => [entry.item, entry.order]));
+    const sort_by_final_score = (items: AssociativeItem[]): AssociativeItem[] => items.sort((left, right) =>
+        right.score - left.score || (order_by_item.get(left) ?? 0) - (order_by_item.get(right) ?? 0));
     const ranked = ranked_entries.map((entry) => entry.item);
     const rerank_weights: RerankWeights = { coverage: policy.evidence.coverage, phrase: policy.evidence.phrase };
     const evidence_weights: EvidenceWeights = {
@@ -845,11 +851,14 @@ export function associative_recall(
             && evidence_support(evidence_query, strongest.node).attribution < 0 ? strongest : undefined;
         const ordered = evidence_query ? order_evidence(head, evidence_query, counterevidence) : head.sort((left, right) => right.score - left.score);
         for (let index = 0; index < ordered.length; index++) ranked[index] = ordered[index];
+        // Evidence adjustments can lower head scores below an unreranked tail item; sort the
+        // whole list unless an aggregate query intentionally applies diversity ordering.
+        if (!evidence_query?.aggregate) sort_by_final_score(ranked);
     }
     const current_query = /\b(?:now|currently|current|latest)\b/i.test(query.text)
         && !/\b(?:before|previously|formerly|historical|history|then|changed|evolved)\b/i.test(query.text)
         && (query.at === undefined || query.at >= query.now);
-    const replacements = current_query ? (deps.edges ?? []).filter((edge) => edge.type === 'supersedes') : [];
+    const replacements = current_query ? (deps.supersedes_edges ?? deps.edges ?? []).filter((edge) => edge.type === 'supersedes') : [];
     const predecessors = new Map<string, string[]>();
     for (const edge of replacements) predecessors.set(edge.from, [...(predecessors.get(edge.from) ?? []), edge.to]);
     const current_terms = new Set(plan.intent.terms);
@@ -879,6 +888,7 @@ export function associative_recall(
             if (after > before) { items.splice(after, 1); items.splice(before, 0, replacement); }
         }
     };
+    if (!evidence_query?.aggregate) sort_by_final_score(ranked);
     promote_current(ranked);
     const aggregate_query = policy.flags.session_coverage && aggregate_query_re.test(query.text);
     if (limit !== null && !aggregate_query) ranked.splice(limit);
@@ -889,7 +899,7 @@ export function associative_recall(
         const selected = select_evidence_set(head, {
             limit: aggregate_query ? Math.min(limit ?? head.length, head.length) : head.length,
             token_budget: query.token_budget ?? Number.POSITIVE_INFINITY,
-            query_terms: recall_tokens(query.text),
+            query_terms: query_tokens,
             exception_query,
             terms: (item) => new Set([...recall_document(item.node).frequencies.keys(), ...recall_document(item.node).speaker_terms]),
             similarity: (left, right) => memory_similarity(left.node, right.node),
@@ -906,8 +916,9 @@ export function associative_recall(
     });
     promote_current(diverse);
     if (limit !== null) diverse.splice(limit);
-    const { bundles, forward_ids } = policy.flags.matrix_retrieval && deps.edges?.length
-        ? conversation_bundles(diverse, admitted, deps.edges)
+    const refers_to_edges = deps.refers_to_edges ?? deps.edges ?? [];
+    const { bundles, forward_ids } = policy.flags.matrix_retrieval && refers_to_edges.length
+        ? conversation_bundles(diverse, admitted, refers_to_edges)
         : { bundles: new Map<string, readonly HydroNode[]>(), forward_ids: new Set<string>() };
     const context = build_context_packet(diverse, query.token_budget ?? Number.POSITIVE_INFINITY, { query_terms: plan.intent.terms, bundles, forward_bundle_ids: forward_ids });
     const included_ids = new Set(context.items.map((n) => n.id));
@@ -938,9 +949,9 @@ export function associative_recall(
         intent: plan.intent,
         resolved_entities: plan.resolved_entities,
         selected_worlds: plan.world_ids,
-        retrieved: retrieved.length,
+        retrieved: retrieved_count,
         admitted: admitted.length,
-        rejected: retrieved.length - admitted.length,
+        rejected: retrieved_count - admitted.length,
         spread: {
             hops: spread.hops,
             visited: spread_enabled ? spread.visited.length : seed_count,

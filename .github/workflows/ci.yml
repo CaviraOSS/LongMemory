@@ -8,9 +8,9 @@
 #  cavira oss (c) 2026  -  nullure (c) 2026
 #  ----------------------------------------------------------
 #  file  : .github/workflows/ci.yml
-#  usage : automates the LongMemory ci workflow
+#  usage : runs unit, integration, coverage, dependency audit and release checks
 
-name: Release checks
+name: CI
 
 on:
     push:
@@ -23,11 +23,55 @@ permissions:
     contents: read
 
 concurrency:
-    group: release-checks-${{ github.ref }}
+    group: ci-${{ github.ref }}
     cancel-in-progress: true
 
 jobs:
-    validate:
+    unit:
+        name: Unit and security tests
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v4
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 11.5.2
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.13'
+            - run: pnpm install --frozen-lockfile
+            - run: npm --prefix dashboard ci
+            - run: pnpm test
+            - run: pnpm test:tools
+            - run: pnpm test:extension
+            - run: pnpm sdk:python:check
+            - run: npm --prefix dashboard test
+
+    hosts:
+        name: Host integrations and benchmarks
+        runs-on: ubuntu-latest
+        timeout-minutes: 25
+        steps:
+            - uses: actions/checkout@v4
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 11.5.2
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm test:hosts
+            - run: pnpm bench:typecheck
+            - run: pnpm bench:check
+            - run: pnpm bench:ci
+
+    coverage:
+        name: Coverage
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
@@ -39,6 +83,53 @@ jobs:
               with:
                   node-version: 22
                   cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - name: Run coverage gate
+              shell: bash
+              run: |
+                  set -o pipefail
+                  pnpm test:coverage 2>&1 | tee coverage.txt
+            - if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: coverage-report
+                  path: coverage.txt
+                  if-no-files-found: error
+
+    audit:
+        name: Dependency audit
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v4
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 11.5.2
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: npm --prefix dashboard ci
+            - run: pnpm audit:deps
+            - run: npm --prefix dashboard audit --audit-level=high
+
+    validate:
+        name: Release validation
+        runs-on: ubuntu-latest
+        timeout-minutes: 40
+        steps:
+            - uses: actions/checkout@v4
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 11.5.2
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.13'
             - run: pnpm install --frozen-lockfile
             - run: npm --prefix dashboard ci
             - run: pnpm release:check
