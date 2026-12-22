@@ -61,13 +61,22 @@ const bool_alias = (env: NodeJS.ProcessEnv, keys: string[], fallback: boolean) =
     throw new Error(`${keys[0]} must be true or false`);
 };
 
-const loopback_hosts = new Set(['127.0.0.1', 'localhost', '::1', '::']);
+// `::` and `0.0.0.0` are wildcard binds, not loopback: they accept traffic from every interface.
+export function is_loopback_host(host: string): boolean {
+    const value = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!value) return false;
+    if (value === 'localhost') return true;
+    if (value === '::1' || value === '0:0:0:0:0:0:0:1') return true;
+    if (value.startsWith('::ffff:127.')) return true;
+    const ipv4 = value.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    return ipv4 !== null && ipv4.slice(1).every((octet) => Number(octet) <= 255);
+}
 
-function require_api_key_for_exposed_binds(config: server_config): void {
+export function require_api_key_for_exposed_binds(config: server_config): void {
     // Control mode authenticates every request with a per-user bearer token, so the shared API key
     // is neither required nor honored on exposed binds.
     if (config.control_db_path) return;
-    const exposed = !loopback_hosts.has(config.host) || config.mcp_http;
+    const exposed = !is_loopback_host(config.host) || config.mcp_http;
     if (exposed && !config.api_key) {
         throw new Error(
             'LONGMEMORY_API_KEY is required when LONGMEMORY_HOST is not loopback or LONGMEMORY_MCP_HTTP is enabled. ' +

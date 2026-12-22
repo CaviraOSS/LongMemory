@@ -14,7 +14,7 @@
 
 
 import type { WorldDBAdapter } from '../grounding/worlddb_adapter.js';
-import type { Contract, PrivacyLevel } from '../types/contract.js';
+import type { AccessScope, Contract, PrivacyLevel, SourcePermission } from '../types/contract.js';
 import { default_contract } from '../types/contract.js';
 import { empty_facets } from '../types/facets.js';
 import type { HydroEdge } from '../types/hydro_edge.js';
@@ -54,6 +54,33 @@ function most_private(values: readonly PrivacyLevel[]): PrivacyLevel {
     return [...values].sort((left, right) => privacy_rank[right] - privacy_rank[left])[0] ?? 'private';
 }
 
+const scope_rank: Record<AccessScope, number> = {
+    public: 0, project: 1, team: 2, private: 3, user_only: 4, source_restricted: 5,
+};
+
+const intersect = (lists: readonly string[][]): string[] =>
+    lists.length ? lists[0].filter((value) => lists.every((list) => list.includes(value))) : [];
+
+// A consolidated memory is only as readable as the strictest memory it came from. When sources
+// disagree on the scope, one SourcePermission cannot express the conjunction, so the result names
+// the strictest scope with no subjects: nobody can read it.
+export function combine_source_permissions(permissions: ReadonlyArray<SourcePermission | null>): SourcePermission | null {
+    const restricted = permissions.filter((permission): permission is SourcePermission => permission !== null && permission.scope !== 'public');
+    if (restricted.length === 0) return null;
+    const scope = restricted.reduce((strictest, permission) =>
+        scope_rank[permission.scope] > scope_rank[strictest] ? permission.scope : strictest, restricted[0].scope);
+    const chosen = restricted.filter((permission) => permission.scope === scope);
+    const scopes = new Set(restricted.map((permission) => permission.scope));
+    const source_ids = chosen.map((permission) => permission.source_id).filter((id): id is string => id !== null);
+    return {
+        scope,
+        user_ids: scopes.size === 1 && scope === 'user_only' ? intersect(chosen.map((permission) => permission.user_ids)) : [],
+        team_ids: scopes.size === 1 && scope === 'team' ? intersect(chosen.map((permission) => permission.team_ids)) : [],
+        project_ids: scopes.size === 1 && scope === 'project' ? intersect(chosen.map((permission) => permission.project_ids)) : [],
+        source_id: scopes.size === 1 && scope === 'source_restricted' && source_ids.length === chosen.length && new Set(source_ids).size === 1 ? source_ids[0] : null,
+    };
+}
+
 function derive_contract(pattern: ConsolidationPattern, override: Partial<Contract> = {}): Contract {
     const sources = pattern.sources;
     const base = default_contract();
@@ -67,6 +94,7 @@ function derive_contract(pattern: ConsolidationPattern, override: Partial<Contra
         requires_grounding: pattern.kind === 'corrected_belief' || sources.some((node) => node.contract.requires_grounding),
         expires_if_unconfirmed: sources.some((node) => node.contract.expires_if_unconfirmed),
         privacy_level: most_private(sources.map((node) => node.contract.privacy_level)),
+        source_permission: combine_source_permissions(sources.map((node) => node.contract.source_permission)),
         max_valid_duration: sources.reduce<number | null>((limit, node) => {
             const next = node.contract.max_valid_duration;
             if (next === null) return limit;

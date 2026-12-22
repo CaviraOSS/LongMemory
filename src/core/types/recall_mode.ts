@@ -13,6 +13,8 @@
  */
 
 
+import type { HydroNode } from './hydro_node.js';
+
 export type RecallMode = 'strict' | 'historical' | 'associative' | 'world_grounded';
 
 
@@ -63,6 +65,8 @@ export type GateContext = {
         project_ids?: string[];
         source_ids?: string[];
         allow_private?: boolean;
+        // A per-call gate for rules a scope cannot express, such as an asset's own ACL.
+        node_allowed?: (node: HydroNode) => boolean;
     };
     thresholds?: Partial<GateThresholds>;
 };

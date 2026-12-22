@@ -17,6 +17,7 @@ import type { GateContext } from '../../core/types/recall_mode.js';
 import type { HydroNode } from '../../core/types/hydro_node.js';
 import type { World } from '../../core/types/world.js';
 import { control_error } from '../../control/errors.js';
+import { decide_memory_asset_access, memory_asset_from_node, type memory_asset_access } from '../../core/project/project_assets.js';
 import type { mcp_tool_name } from './tool_allowlist.js';
 
 export type mcp_access = {
@@ -62,18 +63,42 @@ export function resolve_project(access: mcp_access, requested?: string): string 
     return project_id;
 }
 
+const asset_access = (access: mcp_access): memory_asset_access => ({
+    user_id: access.user_id,
+    team_ids: [...access.team_ids],
+    roles: [...access.roles],
+    ...(access.agent_id ? { agent_id: access.agent_id } : {}),
+    ...(access.framework ? { framework: access.framework } : {}),
+});
+
+// Asset events live in the project's assets world, which project recall walks, so their own ACL
+// has to run alongside the node's source permission.
+export function assert_asset_readable(access: mcp_access, node: HydroNode): void {
+    if (node.metadata.project_event_kind !== 'asset') return;
+    const decision = decide_memory_asset_access(memory_asset_from_node(node), asset_access(access), 'read');
+    if (!decision.allowed) throw new Error(`permission denied for asset memory: ${node.id}`);
+}
+
+export function asset_node_filter(access: mcp_access): (node: HydroNode) => boolean {
+    return (node) => {
+        try { assert_asset_readable(access, node); return true; } catch { return false; }
+    };
+}
+
 export function recall_permission(access: mcp_access, user_id?: string, project_id?: string): NonNullable<GateContext['permission_context']> {
     const resolved_project = resolve_project(access, project_id);
     return {
         user_id: resolve_user(access, user_id),
         project_ids: resolved_project ? [resolved_project] : [],
         allow_private: false,
+        node_allowed: asset_node_filter(access),
     };
 }
 
 export function assert_node_readable(access: mcp_access, node: HydroNode): void {
     const project_id = typeof node.metadata.project_id === 'string' ? node.metadata.project_id : null;
     if (access.project_id && project_id !== access.project_id) throw new Error(`permission denied for memory: ${node.id}`);
+    assert_asset_readable(access, node);
     const permission = node.contract.source_permission;
     if (!permission || permission.scope === 'public') return;
     if (permission.user_ids.includes(access.user_id)) return;

@@ -15,6 +15,8 @@
 
 import type { timeline_params } from '../../core/create_memory.js';
 import type { Timeline, TimelineEntry } from '../../core/recall/timeline_builder.js';
+import type { space_descriptor } from '../../control/space_catalog.js';
+import { asset_node_filter } from '../../mcp/security/permissions.js';
 import type { permission_context_input } from '../middleware/errors.js';
 import { default_permission } from './default_permission.js';
 import type { route_handler } from '../app.js';
@@ -117,18 +119,20 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
     if (config.control_db_path && permission_user_id && permission_user_id !== identity.user_id) {
         throw new api_error(403, 'identity_mismatch', 'user_id does not match the authenticated identity');
     }
-    const narrowed = (personal: boolean): permission_context_input | undefined => {
-        if (!permission_context) return default_permission(runtime);
-        if (!config.control_db_path) return permission_context;
-        const memberships = new Set(identity.teams.map((team) => team.team_id));
-        return {
-            ...permission_context,
-            project_ids: permission_context.project_ids?.filter((id) => id === runtime.resolve_project_id()),
-            source_ids: [],
-            user_id: identity.user_id,
-            team_ids: permission_context.team_ids?.filter((team_id) => memberships.has(team_id)),
-            allow_private: permission_context.allow_private === true && personal ? true : undefined,
-        };
+    const narrowed = (space: space_descriptor): permission_context_input | undefined => {
+        const personal = space.id === 'personal';
+        const base = !permission_context ? default_permission(runtime)
+            : !config.control_db_path ? permission_context
+                : {
+                    ...permission_context,
+                    project_ids: permission_context.project_ids?.filter((id) => id === runtime.resolve_project_id()),
+                    source_ids: [],
+                    user_id: identity.user_id,
+                    team_ids: permission_context.team_ids?.filter((team_id) => new Set(identity.teams.map((team) => team.team_id)).has(team_id)),
+                    allow_private: permission_context.allow_private === true && personal ? true : undefined,
+                };
+        // Asset ACLs are server-side, so a caller-supplied permission context cannot drop them.
+        return { ...base, node_allowed: asset_node_filter(runtime.for_space(space.id).access) };
     };
     const limit = page_integer(query, 'limit');
     const offset = page_integer(query, 'offset') ?? 0;
@@ -167,7 +171,7 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
     if (scopes === 'all') {
         const results = [];
         for (const space of runtime.spaces) {
-            const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space.id === 'personal') });
+            const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space) });
             results.push({ space, result });
         }
         const entries = results.flatMap(({ result }) => result.timeline.entries);
@@ -195,7 +199,7 @@ export const timeline_route: route_handler = async ({ config, query, runtime, id
     }
 
     const space = scopes[0];
-    const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space.id === 'personal') });
+    const result = await runtime.for_space(space.id).memory.getTimeline({ ...input, permission_context: narrowed(space) });
     const data = project(result.timeline.entries) ?? result;
     return { data: { ...data, space: space.id, space_label: space.label } };
 };

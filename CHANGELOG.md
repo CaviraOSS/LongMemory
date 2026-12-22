@@ -35,6 +35,23 @@ the end of this file for historical context.
   `brace-expansion`, `axios`, `follow-redirects`, `form-data`, `handlebars`,
   `js-yaml`, `markdown-it`, `stream-json`, `undici`, `parse5`, `css-what`,
   `@azure/msal-node`, and `esbuild`.
+- Fixed seven code-level advisories:
+  - The dashboard proxy validates normalized path segments and the final
+    upstream URL, so `..` segments cannot escape `/v1` while the server API key
+    is attached.
+  - Entity records store a digest of context tokens instead of memory text, and
+    entity reads return neither context tokens nor drift context.
+  - Recall and explain enforce each asset's visibility and ACL, so teammates
+    cannot read private or denied assets from a shared project.
+  - Consolidation inherits the strictest source permission instead of emitting
+    unrestricted nodes, and consolidations that span privacy scopes are
+    readable by nobody.
+  - `longmemory serve` re-runs the API-key exposure guard after `--host` and
+    `--mcp-http` overrides.
+  - `::` and other wildcard binds are no longer classified as loopback, so they
+    require an API key.
+  - The HTTP server rejects unexpected `Host` headers on loopback binds and
+    cross-site `Origin` headers unless the origin is configured.
 
 ### Python SDK and package registry migration
 

@@ -25,7 +25,7 @@ import { associative_recall, associative_policy_from_env, type AssociativeRecall
 import { grounded_recall, type GroundedRecallResult } from './recall/grounded_recall.js';
 import { historical_recall, type HistoricalRecallResult } from './recall/historical_recall.js';
 import { strict_recall, type StrictRecallResult } from './recall/strict_recall.js';
-import type { Entity, EntityMention } from './types/entity.js';
+import { redact_entity_context, type Entity, type EntityMention } from './types/entity.js';
 import type { HydroEdge } from './types/hydro_edge.js';
 import type { HydroNode } from './types/hydro_node.js';
 import type { GateContext } from './types/recall_mode.js';
@@ -513,7 +513,8 @@ export function create_memory(config: memory_config = {}): long_memory {
         },
         async getEntity(id) {
             ensure_open();
-            return engine.resolver.get_entity(id) ?? null;
+            const entity = engine.resolver.get_entity(id);
+            return entity ? redact_entity_context(entity) : null;
         },
         async resolveEntity(input) {
             ensure_open();
