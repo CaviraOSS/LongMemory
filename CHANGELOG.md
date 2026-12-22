@@ -53,6 +53,10 @@ the end of this file for historical context.
   - The HTTP server rejects unexpected `Host` headers on loopback binds and
     cross-site `Origin` headers unless the origin is configured.
 
+### AssetFeed embeddings
+
+- Added an `assetfeed` embedding provider (`ASSETFEED_API_KEY`) that batches up to 64 inputs per request and sends query/document input types.
+
 ### Python SDK and package registry migration
 
 - Added `packages/longmemory-py`, a zero-runtime-dependency Python HTTP client
