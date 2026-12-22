@@ -89,6 +89,10 @@ the end of this file for historical context.
 
 ### Fixes
 
+- The filesystem connector's `follow_symlinks` option follows symbolic links:
+  linked files are listed and fetched, linked directories are walked, and a
+  link back to an enclosing directory is skipped. Before, every link was
+  skipped even with the option on.
 - A path parameter of the HTTP API whose percent escape does not decode, such as
   `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
   a 500 `internal_error`.
