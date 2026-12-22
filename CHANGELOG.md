@@ -18,7 +18,49 @@ All notable changes to LongMemory are documented here. The current project
 follows Semantic Versioning. The archived pre-rewrite releases are retained at
 the end of this file for historical context.
 
-## [Unreleased]
+## [2.1.5] - 2026-12-22
+
+### Audit remediation
+
+Closed all 71 findings from an independent security, correctness,
+architecture, performance, and test audit.
+
+- Unified authorization and permission scoping across MCP and REST for
+  recall, explain, timeline, worlds, stats, entities, and space export;
+  filtered graph edges and stripped embedding vectors from responses; added
+  REST recall result compaction, default/capped limits, and trace caps.
+- Prevented identity and scope spoofing across MCP resources, tools, project
+  context, and REST ingest; added strict ingest contract and metadata field
+  validation, pinned project/world enforcement, and typed 403/404 errors
+  instead of string-matched 500s.
+- Hardened project memory and asset governance: complete ACL checks for
+  skills and assets, task/agent/framework-aware access, owner/approval checks
+  for direct injection, redacted loadout diagnostics, and provenance marking
+  for untrusted content.
+- Hardened the connector trust boundary: outbound SSRF/private-network
+  validation with per-redirect checks, cross-origin auth/header stripping,
+  response-size limits, opt-in ambient cloud credentials for caller-triggered
+  sync, filesystem/document path guards, stable markdown section keys,
+  offset-based pagination, and abort propagation.
+- Fixed core correctness issues: deterministic consolidation and dedupe,
+  supersedes/grounds handling, placement-history persistence, migration 8
+  JSON guards, corrupt-row pagination and recovery reporting, grounded recall
+  bounds, associative recall ordering, and scoped statistics.
+- Reduced hot-path cost and state growth: shared request project caches with
+  bounded TTL/LRU eviction and runtime cleanup, bounded recall token budgets
+  and scoped stats queries, chunked SQLite `IN` lists, N+1 reduction, bounded
+  runtime issue and MCP audit buffers, and rate-limit bucket pruning.
+- Hardened MCP and dashboard boundaries: resource/prompt allowlist gating,
+  quotas and audit log file modes/bounded async writes, generic transport
+  errors with host validation, dashboard proxy caller authentication and
+  allowlist-before-routing validation.
+- Improved CLI safety: secure `0700`/`0600` local config permissions, secret
+  redaction in JSON output, consistent identity propagation, and read-only
+  dry-run sync.
+- Expanded release/tooling guardrails: build-output exclusions, coverage and
+  release package checks, dependency audits, benchmark gates, container smoke
+  checks, and regression tests across core, server, MCP, connectors, project,
+  CLI, dashboard, and SDK integration surfaces.
 
 ## [2.1.4] - 2026-12-22
 

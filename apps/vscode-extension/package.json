@@ -2,7 +2,7 @@
     "name": "openmemory-vscode",
     "displayName": "LongMemory",
     "description": "Native Hydrograph memory workflows for VS Code",
-    "version": "2.1.0",
+    "version": "2.1.5",
     "publisher": "nullure",
     "license": "Apache-2.0",
     "repository": {
@@ -323,6 +323,7 @@
         "check": "tsc --noEmit -p tsconfig.json",
         "compile": "node esbuild.mjs",
         "watch": "node esbuild.mjs --watch",
+        "test": "tsx --test --test-timeout=120000 test/*.test.ts",
         "package": "pnpm compile && vsce package --no-dependencies",
         "vscode:prepublish": "pnpm compile"
     },

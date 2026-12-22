@@ -103,8 +103,8 @@ const nodes_from_raw = (raw: any): Array<{ node: HydroNode; score: number }> => 
 
 const mode_categories: Partial<Record<project_recall_mode, Set<string>>> = {
     project_code: new Set(['code_fact', 'connector']),
-    project_planning: new Set(['architecture', 'decision', 'requirement', 'goal', 'constraint', 'task', 'risk', 'question', 'agent_state']),
-    project_debugging: new Set(['bug', 'failure', 'code_fact', 'task', 'agent_state', 'connector']),
+    project_planning: new Set(['architecture', 'decision', 'requirement', 'goal', 'constraint', 'task', 'risk', 'question', 'agent_state', 'session_summary']),
+    project_debugging: new Set(['bug', 'failure', 'code_fact', 'task', 'agent_state', 'session_summary', 'connector']),
 };
 
 const stopwords = new Set(['what', 'is', 'are', 'was', 'were', 'the', 'a', 'an', 'of', 'to', 'for', 'this', 'current', 'project']);

@@ -16,13 +16,8 @@ import { ResourceTemplate as resource_template } from '@modelcontextprotocol/sdk
 import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { mcp_runtime } from '../runtime.js';
 import { project_resource_schema } from '../schemas/resource_schemas.js';
-import { resolve_project } from '../security/permissions.js';
+import { asset_access_for, resolve_project } from '../security/permissions.js';
 import { json_resource, missing_project_resource, variable } from './common.js';
-
-const access = (runtime: mcp_runtime) => ({
-    user_id: runtime.access.user_id, team_ids: [...runtime.access.team_ids], roles: [...runtime.access.roles],
-    agent_id: runtime.access.agent_id ?? undefined, framework: runtime.access.framework ?? undefined,
-});
 
 export function register_assets_resources(server: mcp_server_sdk, runtime: mcp_runtime): void {
     server.registerResource('longmemory-project-assets', new resource_template('longmemory://project/{project_id}/assets', { list: undefined }), {
@@ -33,7 +28,7 @@ export function register_assets_resources(server: mcp_server_sdk, runtime: mcp_r
         const manager = await runtime.find_project(project_id);
         if (!manager) return missing_project_resource(uri, project_id, runtime.space, { assets: [] });
         const assets = [];
-        for (const asset of await manager.listAssets(project_id)) if ((await manager.decideAssetAccess(project_id, asset.asset_id, access(runtime), 'read')).allowed) assets.push(asset);
+        for (const asset of await manager.listAssets(project_id)) if ((await manager.decideAssetAccess(project_id, asset.asset_id, asset_access_for(runtime.access), 'read')).allowed) assets.push(asset);
         return json_resource(uri, { project_id, assets, space: runtime.space.id, space_label: runtime.space.label });
     });
     server.registerResource('longmemory-project-asset', new resource_template('longmemory://project/{project_id}/asset/{asset_id}', { list: undefined }), {
@@ -46,7 +41,7 @@ export function register_assets_resources(server: mcp_server_sdk, runtime: mcp_r
         if (!manager) return missing_project_resource(uri, project_id, runtime.space, { asset_id, assets: [] });
         const asset = await manager.getAsset(project_id, asset_id);
         if (!asset) throw new Error(`asset ${asset_id} was not found or is not accessible`);
-        const decision = await manager.decideAssetAccess(project_id, asset_id, access(runtime), 'read');
+        const decision = await manager.decideAssetAccess(project_id, asset_id, asset_access_for(runtime.access), 'read');
         if (!decision.allowed) throw new Error(`asset ${asset_id} was not found or is not accessible`);
         return json_resource(uri, { project_id, asset, access: decision, space: runtime.space.id, space_label: runtime.space.label });
     });

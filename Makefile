@@ -16,7 +16,7 @@ help:
 	@echo "LongMemory release commands"
 	@echo "  make install       Install the pnpm workspace"
 	@echo "  make build         Build the npm package"
-	@echo "  make check         Run release checks without test suites"
+	@echo "  make check         Run release checks and all test suites"
 	@echo "  make benchmark     Run the deterministic smoke benchmark gate"
 	@echo "  make docker-up     Start API and MCP with Docker Compose"
 	@echo "  make dashboard     Start API, MCP, and dashboard"
@@ -29,6 +29,13 @@ build:
 	pnpm build
 
 check:
+	pnpm test
+	pnpm test:tools
+	pnpm test:hosts
+	pnpm test:extension
+	pnpm sdk:python:check
+	npm --prefix dashboard test
+	pnpm bench:check
 	pnpm release:check
 
 benchmark:

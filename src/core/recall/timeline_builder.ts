@@ -99,9 +99,16 @@ export function build_timeline(
     edges: readonly HydroEdge[],
     opts: TimelineOptions,
 ): Timeline {
-    const entries: TimelineEntry[] = nodes.map((node) => {
+    const entries: TimelineEntry[] = [];
+    const world_truth_at_time: HydroNode[] = [];
+    const agent_belief_at_time: HydroNode[] = [];
+    const current_truth: HydroNode[] = [];
+    for (const node of nodes) {
         const t = node.temporal;
-        return {
+        const current = is_current(node, opts.now);
+        const valid_at_query = opts.valid_time !== undefined ? is_valid_at(node, opts.valid_time) : false;
+        const believed_at_query = opts.recorded_time !== undefined ? is_recorded_at(node, opts.recorded_time) : false;
+        entries.push({
             id: node.id,
             node,
             valid_from: t.valid_from,
@@ -110,26 +117,22 @@ export function build_timeline(
             recorded_at: t.recorded_at,
             superseded_at: t.superseded_at,
             status: node.state.status,
-            is_current: is_current(node, opts.now),
-            valid_at_query: opts.valid_time !== undefined ? is_valid_at(node, opts.valid_time) : false,
-            believed_at_query:
-                opts.recorded_time !== undefined ? is_recorded_at(node, opts.recorded_time) : false,
-        };
-    });
+            is_current: current,
+            valid_at_query,
+            believed_at_query,
+        });
+        if (valid_at_query) world_truth_at_time.push(node);
+        if (believed_at_query) agent_belief_at_time.push(node);
+        if (current) current_truth.push(node);
+    }
 
     entries.sort((a, b) => a.valid_from - b.valid_from || a.recorded_at - b.recorded_at);
 
     return {
         entries,
         chains: build_supersession_chains(nodes, edges),
-        world_truth_at_time:
-            opts.valid_time !== undefined
-                ? nodes.filter((n) => is_valid_at(n, opts.valid_time as number))
-                : [],
-        agent_belief_at_time:
-            opts.recorded_time !== undefined
-                ? nodes.filter((n) => is_recorded_at(n, opts.recorded_time as number))
-                : [],
-        current_truth: nodes.filter((n) => is_current(n, opts.now)),
+        world_truth_at_time,
+        agent_belief_at_time,
+        current_truth,
     };
 }

@@ -347,6 +347,11 @@ export type provider_report = {
         total: latency_stats;
     };
     average_context_tokens: number;
+    resources: {
+        max_context_tokens: number;
+        max_search_payload_bytes: number;
+        rss_bytes: number;
+    };
     stale_leakage_rate: number;
     abstention_accuracy: number | null;
     memscore: string | null;

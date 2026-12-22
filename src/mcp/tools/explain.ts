@@ -16,6 +16,7 @@ import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/serv
 import type { mcp_runtime } from '../runtime.js';
 import { explain_schema } from '../schemas/tool_schemas.js';
 import { assert_node_readable } from '../security/permissions.js';
+import { filter_readable_edges } from '../security/edge_filter.js';
 import { run_audited_tool } from './common.js';
 import { read_scopes } from './read_scope.js';
 
@@ -36,8 +37,9 @@ export function register_explain_tool(server: mcp_server_sdk, runtime: mcp_runti
                     const explanation = await child.memory.explain(id);
                     if (explanation.node) {
                         assert_node_readable(child.access, explanation.node);
+                        const filtered = await filter_readable_edges(child.access, child.memory, explanation);
                         return {
-                            ...explanation,
+                            ...filtered,
                             space: space.id,
                             space_label: space.label,
                         };
@@ -62,8 +64,9 @@ export function register_explain_tool(server: mcp_server_sdk, runtime: mcp_runti
             };
         }
         assert_node_readable(child.access, explanation.node);
+        const filtered = await filter_readable_edges(child.access, child.memory, explanation);
         return {
-            ...explanation,
+            ...filtered,
             space: space.id,
             space_label: space.label,
         };

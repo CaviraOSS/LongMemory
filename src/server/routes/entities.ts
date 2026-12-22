@@ -20,7 +20,6 @@ import { api_error } from '../middleware/errors.js';
 export const entities_route: route_handler = async ({ runtime, params }) => {
     const data = await runtime.memory.getEntity(params.id);
     if (!data) throw new api_error(404, 'entity_not_found', 'Entity not found');
-    if (!runtime.access.project_id) return { data };
     const worlds = (await Promise.all(data.world_ids.map((id) => runtime.memory.getWorld(id)))).filter((world) => world !== null);
     const visible = worlds.filter((world) => {
         try { assert_world_readable(runtime.access, world); return true; } catch { return false; }

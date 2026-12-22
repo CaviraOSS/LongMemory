@@ -51,7 +51,7 @@ export type ResolveResult = {
 };
 
 export type EntityResolverOptions = {
-    now?: number;
+    now?: number | (() => number);
     weights?: ScoreWeights;
     thresholds?: ResolverThresholds;
 };
@@ -79,16 +79,25 @@ export class EntityResolver {
     private readonly checkpoints = new Set<entity_resolver_checkpoint>();
 
     readonly now: number;
+    private readonly clock: () => number;
     readonly weights: ScoreWeights;
     readonly thresholds: ResolverThresholds;
 
     constructor(options: EntityResolverOptions = {}) {
-        this.now = options.now ?? Date.now();
+        if (typeof options.now === 'function') {
+            this.clock = options.now;
+            this.now = options.now();
+        } else {
+            this.now = options.now ?? Date.now();
+            this.clock = () => this.now;
+        }
         this.weights = options.weights ?? default_score_weights;
         this.thresholds = options.thresholds ?? default_thresholds;
     }
 
-
+    private current_time(): number {
+        return this.clock();
+    }
 
     register_entity(entity: Entity): Entity {
         this.track_entity(entity.id);
@@ -100,7 +109,7 @@ export class EntityResolver {
     }
 
     add_entity(input: EntityMention): Entity {
-        const at = input.observed_at ?? this.now;
+        const at = input.observed_at ?? this.current_time();
         return this.register_entity(create_entity_candidate(input, at));
     }
 
@@ -121,7 +130,7 @@ export class EntityResolver {
 
 
     resolve(input: EntityMention): ResolveResult {
-        const at = input.observed_at ?? this.now;
+        const at = input.observed_at ?? this.current_time();
         const mention_entity = create_entity_candidate(input, at);
 
 
@@ -197,8 +206,8 @@ export class EntityResolver {
 
     private absorb_mention(entity: Entity, input: EntityMention, at: number): void {
         this.track_entity(entity.id);
-        this.add_alias(entity.id, input.name);
-        for (const alias of input.aliases ?? []) this.add_alias(entity.id, alias);
+        this.add_alias(entity.id, input.name, at);
+        for (const alias of input.aliases ?? []) this.add_alias(entity.id, alias, at);
         if (input.world_id && !entity.world_ids.includes(input.world_id)) {
             entity.world_ids.push(input.world_id);
         }
@@ -207,7 +216,7 @@ export class EntityResolver {
 
 
 
-    add_alias(entity_id: string, alias: string): Entity {
+    add_alias(entity_id: string, alias: string, at?: number): Entity {
         const entity = this.entities.get(entity_id);
         if (!entity) throw new Error(`addAlias: unknown entity ${entity_id}`);
         this.track_entity(entity_id);
@@ -220,21 +229,20 @@ export class EntityResolver {
         }
         this.alias_index.add(alias, entity_id);
         this.candidate_index.add_name(entity_id, alias);
-        entity.updated_at = Math.max(entity.updated_at, this.now);
+        entity.updated_at = Math.max(entity.updated_at, at ?? this.current_time());
         return entity;
     }
 
     // ---- manual merge ----------------------------------------------------
 
     /** Confirm a merge: emit a same_as edge and update the canonical mapping. */
-    create_same_as_edge(candidate: Entity, canonical: Entity): HydroEdge {
-        const at = this.now;
+    create_same_as_edge(candidate: Entity, canonical: Entity, at = this.current_time()): HydroEdge {
         this.track_entity(candidate.id);
         this.track_entity(canonical.id);
         const edge = buildSameAsEdge(candidate, canonical, at);
 
-        this.add_alias(canonical.id, candidate.canonical_name);
-        for (const alias of candidate.aliases) this.add_alias(canonical.id, alias);
+        this.add_alias(canonical.id, candidate.canonical_name, at);
+        for (const alias of candidate.aliases) this.add_alias(canonical.id, alias, at);
         this.alias_index.add(candidate.canonical_name, canonical.id);
         this.track_merged(candidate.id);
         this.merged_into.set(candidate.id, canonical.id);
@@ -264,7 +272,7 @@ export class EntityResolver {
         if (!drift.drifted) return { drift, edge: null };
 
         this.track_entity(entity.id);
-        const at = new_context.at ?? this.now;
+        const at = new_context.at ?? this.current_time();
         const edge = create_semantic_shift_edge(entity, drift, at);
         const entry: EntityDriftEntry = {
             at,

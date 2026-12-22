@@ -115,6 +115,13 @@ export class github_transport extends connector_transport {
             next_cursor = page.next_cursor ?? next_cursor;
         }
         const limit = Math.max(1, query.limit ?? (items.length || 1));
+        // Repository trees are fetched as one snapshot; unlike issue endpoints their
+        // cursor is an offset into that snapshot. Sync lists one kind at a time.
+        if (kinds.size === 1 && (kinds.has('file') || kinds.has('directory'))) {
+            const offset = Number(query.cursor ?? 0);
+            if (!Number.isSafeInteger(offset) || offset < 0) throw new connector_transport_error('invalid_cursor', 'invalid GitHub tree cursor', this.id);
+            return { items: items.slice(offset, offset + limit), next_cursor: offset + limit < items.length ? String(offset + limit) : null, total: items.length, metadata: { owner: this.owner, repo: this.repo, ref: this.ref, rate_limit: this.rate_limit } };
+        }
         return {
             items: items.slice(0, limit),
             next_cursor: items.length > limit ? String(limit) : next_cursor,
@@ -149,10 +156,12 @@ export class github_transport extends connector_transport {
         if (options.analyze_files) {
             const selected = files.slice(0, Math.max(1, options.max_files ?? files.length));
             for (const item of selected) {
+                context.signal?.throwIfAborted();
                 try {
                     const document = await this.fetch(item.id, context);
                     if (document.analysis && item.path) analyses[item.path] = document.analysis;
                 } catch (error) {
+                    if (context.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
                     analyses[item.path ?? item.id] = {
                         language: 'Unknown', extension: '', role: 'unknown', binary: true, generated: false, minified: false,
                         line_count: 0, code_lines: 0, comment_lines: 0, blank_lines: 0, byte_count: item.size ?? 0, char_count: 0,
@@ -188,6 +197,7 @@ export class github_transport extends connector_transport {
     }
 
     private async repository(context: source_context): Promise<json> {
+        context.signal?.throwIfAborted();
         if (this.repository_cache) return this.repository_cache;
         this.repository_cache = await this.api_json(`/repos/${this.slug()}`, {}, context) as json;
         return this.repository_cache;
@@ -201,16 +211,23 @@ export class github_transport extends connector_transport {
         return (Array.isArray(tree.tree) ? tree.tree : []).map((entry: json) => this.tree_item(entry, ref));
     }
 
-    private async walk_contents(path: string, ref: string, context: source_context): Promise<source_item[]> {
+    private async walk_contents(path: string, ref: string, context: source_context, visited = new Set<string>()): Promise<source_item[]> {
+        context.signal?.throwIfAborted();
         const endpoint = `/repos/${this.slug()}/contents/${encode_path(path)}?ref=${encodeURIComponent(ref)}`;
         const values = await this.api_json(endpoint, {}, context) as json[] | json;
         const entries = Array.isArray(values) ? values : [values];
         const items: source_item[] = [];
         for (const entry of entries) {
+            context.signal?.throwIfAborted();
             const kind = entry.type === 'dir' ? 'directory' : 'file';
             const item = this.tree_item({ path: entry.path, type: entry.type === 'dir' ? 'tree' : 'blob', sha: entry.sha, size: entry.size, mode: null, url: entry.url }, ref);
             items.push(item);
-            if (kind === 'directory') items.push(...await this.walk_contents(entry.path, ref, context));
+            if (kind === 'directory') {
+                const child_path = typeof entry.path === 'string' ? entry.path : '';
+                if (!child_path || visited.has(child_path)) continue;
+                visited.add(child_path);
+                items.push(...await this.walk_contents(child_path, ref, context, visited));
+            }
         }
         return items;
     }
@@ -237,7 +254,12 @@ export class github_transport extends connector_transport {
         let data: Uint8Array;
         if (content.content && content.encoding === 'base64') data = Buffer.from(content.content.replace(/\s/g, ''), 'base64');
         else {
-            const response = await this.request(content.download_url, { headers: this.headers('application/octet-stream') }, context);
+            const download_url = clean_text(content.download_url);
+            if (!download_url || !this.is_allowed_download_url(download_url)) {
+                throw new connector_transport_error('blocked_url', `GitHub download_url is not on an allowed GitHub host`, this.id);
+            }
+            // download_url comes from the API response, so never attach the repository token.
+            const response = await this.request(download_url, { headers: { accept: 'application/octet-stream' } }, context);
             data = new Uint8Array(await response.arrayBuffer());
         }
         const extracted = extract_text(path, data, null);
@@ -355,6 +377,19 @@ export class github_transport extends connector_transport {
             'x-github-api-version': '2022-11-28',
             ...(token ? { authorization: `Bearer ${token}` } : {}),
         };
+    }
+
+    private is_allowed_download_url(value: string): boolean {
+        try {
+            const url = new URL(value);
+            if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+            const host = url.hostname.toLowerCase().replace(/\.$/, '');
+            const base_host = new URL(this.base_url).hostname.toLowerCase().replace(/\.$/, '');
+            return host === base_host || host === 'github.com' || host.endsWith('.github.com')
+                || host === 'githubusercontent.com' || host.endsWith('.githubusercontent.com');
+        } catch {
+            return false;
+        }
     }
 
     private slug(): string {

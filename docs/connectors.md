@@ -154,7 +154,19 @@ const report = await sync_connector(connector, memory, {
 });
 ```
 
-Full sync starts with an empty item-state cursor. Incremental sync resumes from `getCursor()`, compares checksums, and emits only source transitions. The cursor stores checksum, version, resulting node IDs, sync time, deletion state, and source position.
+Full sync starts with an empty item-state cursor. Incremental sync resumes from the
+memory store's scoped cursor when the store supports cursor persistence; other
+stores use the connector's `getCursor()`. SQLite persists cursors across restarts.
+Local roots and GitHub repository/ref/host combinations have distinct cursor keys;
+callers can pass `cursor_key` for other independently configured sources. Local filesystem sources
+hash file bytes before extraction; unchanged content and source permissions skip
+fetch and extraction. For changed documents, unchanged sections with the same
+identity and permissions are retained without embedding them again. The cursor
+stores checksum, source fingerprint, version, resulting node IDs, sync time,
+deletion state, and source position.
+Syncs for the same cursor on one memory instance run in order; other sources and
+ordinary writes can continue. Separate processes or independently opened memory
+instances are not coordinated, so schedule only one writer per source and space.
 
 The sync report records discovered event counts, applied plans, node/edge/world IDs, failures, plans, timestamps, and the resulting cursor.
 

@@ -15,7 +15,8 @@
 import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { asset_catalog_schema } from '../schemas/tool_schemas.js';
 import type { mcp_runtime } from '../runtime.js';
-import { resolve_agent, resolve_framework, resolve_project } from '../security/permissions.js';
+import { not_found_error, permission_error } from '../security/errors.js';
+import { resolve_agent, resolve_framework, resolve_project, resolve_task_id } from '../security/permissions.js';
 import { run_audited_tool } from './common.js';
 import { read_scopes, scoped_project } from './read_scope.js';
 
@@ -43,7 +44,7 @@ export function register_asset_catalog_tool(server: mcp_server_sdk, runtime: mcp
                 }
                 const access = {
                     user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles],
-                    agent_id: resolve_agent(child.access, input.agent_id), task_id: input.task_id,
+                    agent_id: resolve_agent(child.access, input.agent_id), task_id: resolve_task_id(child.access, input.task_id),
                     framework: resolve_framework(child.access, input.framework),
                 };
                 if (input.action === 'loadout') {
@@ -99,7 +100,7 @@ export function register_asset_catalog_tool(server: mcp_server_sdk, runtime: mcp
         }
         const access = {
             user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles],
-            agent_id: resolve_agent(child.access, input.agent_id), task_id: input.task_id,
+            agent_id: resolve_agent(child.access, input.agent_id), task_id: resolve_task_id(child.access, input.task_id),
             framework: resolve_framework(child.access, input.framework),
         };
         if (input.action === 'loadout') return {
@@ -112,9 +113,9 @@ export function register_asset_catalog_tool(server: mcp_server_sdk, runtime: mcp
         if (input.action === 'get') {
             const asset_id = required(input.asset_id, 'asset_id');
             const asset = await project.getAsset(project_id, asset_id);
-            if (!asset) throw new Error(`asset ${asset_id} was not found or is not accessible`);
+            if (!asset) throw new not_found_error(`asset ${asset_id} was not found or is not accessible`);
             const decision = await project.decideAssetAccess(project_id, asset_id, access, 'read');
-            if (!decision.allowed) throw new Error(`asset ${asset_id} was not found or is not accessible`);
+            if (!decision.allowed) throw new permission_error('permission_denied', `asset ${asset_id} was not found or is not accessible`);
             return { project_id, asset, access: decision, space: space.id, space_label: space.label };
         }
         const assets = await project.listAssets(project_id);

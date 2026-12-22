@@ -70,9 +70,12 @@
   LangGraph, CrewAI, AutoGen, OpenAI Agents, and PydanticAI use their native MCP
   client surfaces. Runnable local examples launch the installed LongMemory CLI
   over stdio and leave process lifecycle to the framework.
-- Release `1.0.0` is test-free by policy: validation uses branding and release
-  artifact checks, TypeScript checks, official integration validators, dependency
-  audit, production builds, live API/MCP smoke checks, and package inspection.
+- Release builds exclude tests through `tsconfig.build.json`. Validation uses
+  branding, `release:files`, `version:check` (manifest, Python SDK, MCP version
+  and tool-inventory consistency), `sdk:python:check` (Python SDK tests),
+  repository/tool/host/client test suites, coverage floors, TypeScript checks,
+  official integration validators, dependency audit, production builds, live
+  API/MCP smoke checks, and package inspection.
 - Deployment files cover Docker, Compose, Heroku, Railway, Render,
   DigitalOcean, and a Vercel-hosted dashboard. Stateful API deployments require
   persistent `/data`; Vercel hosts only the dashboard.

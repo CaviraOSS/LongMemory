@@ -18,14 +18,18 @@ import { filesystem_transport, type filesystem_transport_options } from '../tran
 import { adapter_connector } from '../adapter_connector.js';
 import { world } from '../plan_helpers.js';
 import { map_docs_to_hydrograph } from '../docs/docs_mapper.js';
+import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 
 export class local_file_connector extends adapter_connector {
     readonly id: string = 'local';
     readonly name: string = 'Local folders';
     readonly source_type: string = 'local_file';
+    readonly cursor_key: string;
 
     constructor(options: filesystem_transport_options) {
         super(new filesystem_transport(options));
+        this.cursor_key = `${this.constructor.name}:${createHash('sha256').update(resolve(options.root)).digest('hex')}`;
     }
 
     async mapToHydrograph(item: ConnectorSyncItem, context: connector_map_context): Promise<HydrographImportPlan> {

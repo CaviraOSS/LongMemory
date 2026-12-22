@@ -16,6 +16,7 @@ import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/serv
 import type { memory_asset_input } from '../../core/project/project_assets.js';
 import type { mcp_runtime } from '../runtime.js';
 import { manage_asset_schema } from '../schemas/tool_schemas.js';
+import { not_found_error, permission_error } from '../security/errors.js';
 import { assert_write_allowed, resolve_project } from '../security/permissions.js';
 import { run_audited_tool } from './common.js';
 
@@ -35,17 +36,24 @@ export function register_manage_asset_tool(server: mcp_server_sdk, runtime: mcp_
         assert_write_allowed(child.access, 'longmemory_manage_asset');
         const project_id = child.resolve_project_id(resolve_project(child.access, input.project_id));
         const manager = await child.project(project_id, { create: true });
+        const access = {
+            user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles],
+            ...(child.access.agent_id ? { agent_id: child.access.agent_id } : {}),
+            ...(child.access.framework ? { framework: child.access.framework } : {}),
+            ...(child.access.task_id ? { task_id: child.access.task_id } : {}),
+        };
         if (input.action === 'govern') {
             const asset_id = required(input.asset_id, 'asset_id');
-            const decision = await manager.decideAssetAccess(project_id, asset_id, { user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles], agent_id: child.access.agent_id ?? undefined, framework: child.access.framework ?? undefined }, 'manage');
-            if (!decision.allowed) throw new Error(`permission denied for asset ${asset_id}: ${decision.reason}`);
+            if (!await manager.getAsset(project_id, asset_id)) throw new not_found_error(`asset ${asset_id} was not found in project ${project_id}`);
+            const decision = await manager.decideAssetAccess(project_id, asset_id, access, 'manage');
+            if (!decision.allowed) throw new permission_error('permission_denied', `permission denied for asset ${asset_id}: ${decision.reason}`);
             const asset = await manager.governAsset(project_id, asset_id, {
                 ...input,
                 bindings: input.bindings?.map((binding) => ({
                     ...binding, required: binding.required ?? false, enabled: binding.enabled ?? true,
                     created_by: binding.created_by ?? child.access.user_id,
                 })),
-            });
+            }, access);
             return { project_id, action: input.action, asset, space: space.id, space_label: space.label };
         }
         const asset = await manager.registerAsset(project_id, {
@@ -55,7 +63,7 @@ export function register_manage_asset_tool(server: mcp_server_sdk, runtime: mcp_
             content_ref: required(input.content_ref, 'content_ref'), status: input.status, visibility: input.visibility,
             team_ids: input.team_ids, acl: input.acl, bindings: input.bindings?.map((binding) => ({ ...binding, required: binding.required ?? false, enabled: binding.enabled ?? true, created_by: binding.created_by ?? child.access.user_id })),
             confidence: input.confidence, expires_at: input.expires_at, labels: input.labels, payload: input.payload, metadata: input.metadata,
-        }, { user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles], agent_id: child.access.agent_id ?? undefined, framework: child.access.framework ?? undefined });
+        }, access);
         return { project_id, action: input.action, asset, space: space.id, space_label: space.label };
     }));
 }

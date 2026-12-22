@@ -31,7 +31,7 @@ export const grounds_handler: EdgeHandler = {
             : [...endo.grounding.source_ids, world.id];
 
         ctx.update_node_grounding(endo.id, {
-            worlddb_ref: endo.grounding.worlddb_ref ?? world.id,
+            worlddb_ref: endo.grounding.worlddb_ref ?? world.grounding.worlddb_ref ?? world.id,
             grounding_score: updated,
             source_ids: sourceids,
         });

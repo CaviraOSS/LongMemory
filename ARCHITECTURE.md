@@ -43,7 +43,7 @@ graph LR
 - `src/index.ts`: public package API.
 - `src/cli`: deterministic CLI and interactive session porter.
 - `src/server`: authenticated HTTP API and Streamable HTTP MCP endpoint.
-- `src/mcp`: 13 governed tools, resources, prompts, and transports.
+- `src/mcp`: 16 governed tools, resources, prompts, and transports.
 - `dashboard`: Next.js operational interface.
 - `apps/vscode-extension`: native VS Code client over stable CLI JSON.
 - `integrations`: host-native plugins, MCP configurations, and framework examples.

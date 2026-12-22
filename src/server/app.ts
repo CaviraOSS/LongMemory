@@ -15,9 +15,11 @@
 
 import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http';
 import { createMemory, type long_memory } from '../core/create_memory.js';
+import type { ConnectorRegistry } from '../core/connectors/connector_registry.js';
 import { create_space_catalog, type catalog_identity, type space_catalog } from '../control/space_catalog.js';
 import { control_db } from '../control/control_db.js';
 import { mcp_project_cache, mcp_runtime } from '../mcp/runtime.js';
+import { mcp_audit_log } from '../mcp/security/audit.js';
 import { load_server_config, type server_config } from './config.js';
 import { authenticate } from './middleware/auth.js';
 import { api_error, clean_error } from './middleware/errors.js';
@@ -38,6 +40,8 @@ import { local_runtime_metrics } from './middleware/telemetry.js';
 import { concurrency_limiter } from './middleware/concurrency.js';
 import { project_context_route } from './routes/project_context.js';
 import { manage_project_memory_route } from './routes/manage_project_memory.js';
+import { space_quota_route } from './routes/space_quota.js';
+import { space_export_route } from './routes/space_export.js';
 
 export type route_context = {
     memory: long_memory;
@@ -57,7 +61,7 @@ export type route_context = {
 export type route_result = { status?: number; data: unknown };
 export type route_handler = (context: route_context) => Promise<route_result>;
 type route = { method: string; match(path: string): Record<string, string> | null; handler: route_handler };
-export type server_options = { config?: server_config; memory?: long_memory };
+export type server_options = { config?: server_config; memory?: long_memory; connector_registry?: ConnectorRegistry };
 export type long_memory_app = {
     handler: RequestListener;
     memory: long_memory;
@@ -95,6 +99,9 @@ const routes: route[] = [
     { method: 'GET', match: identified('/v1/entities'), handler: entities_route },
     { method: 'GET', match: exact('/v1/timeline'), handler: timeline_route },
     { method: 'GET', match: exact('/v1/stats'), handler: stats_route },
+    { method: 'GET', match: exact('/v1/space/quota'), handler: space_quota_route },
+    { method: 'PUT', match: exact('/v1/space/quota'), handler: space_quota_route },
+    { method: 'GET', match: exact('/v1/space/export'), handler: space_export_route },
     { method: 'GET', match: exact('/v1/runtime'), handler: runtime_route },
 ];
 
@@ -153,19 +160,29 @@ export function create_long_memory_app(options: server_options = {}): long_memor
         import('../mcp/transports/http.js'),
         import('../mcp/runtime.js'),
     ]);
-    let legacy_mcp: Promise<{ handler: RequestListener }> | null = null;
-    const mcp_handler = async (runtime: mcp_runtime) => {
+    const mcp_allowed_origins = config.allowed_origins.filter((origin) => origin !== '*');
+    const mcp_allowed_hosts = config.port > 0
+        ? [...new Set([`localhost:${config.port}`, `127.0.0.1:${config.port}`, `[::1]:${config.port}`, `${config.host}:${config.port}`])]
+        : [];
+    const mcp_handler = async (requested_runtime: mcp_runtime) => {
         const [transport] = await load_mcp();
-        // A control-mode request has its own identity and space, so its handler must not be shared
-        // across requests. Legacy mode has one identity, so the memoized handler stays valid.
-        if (config.control_db_path) return transport.create_mcp_http_handler({ runtime });
-        return legacy_mcp ??= load_mcp().then(([cached]) => cached.create_mcp_http_handler({ runtime }));
+        // A handler closes over its request runtime, which is closed after the request completes,
+        // so each request gets a fresh MCP server and transport.
+        const dns_protection = mcp_allowed_hosts.length > 0 || mcp_allowed_origins.length > 0;
+        return transport.create_mcp_http_handler({
+            runtime: requested_runtime,
+            ...(dns_protection ? { enable_dns_rebinding_protection: true } : {}),
+            ...(mcp_allowed_hosts.length ? { allowed_hosts: mcp_allowed_hosts } : {}),
+            ...(mcp_allowed_origins.length ? { allowed_origins: mcp_allowed_origins } : {}),
+        });
     };
-    // A control-mode MCP request gets a new runtime, so the project state it builds is kept here for
-    // later requests into the same store (a user's personal space or a team space). Legacy MCP keeps
-    // it in its one memoized runtime, and REST routes build theirs per request.
-    const mcp_projects = config.control_db_path ? new mcp_project_cache() : null;
-    const runtime_for = (identity: catalog_identity, requested: string | null, project_cache: mcp_project_cache | null) => new mcp_runtime({
+    // Every MCP and REST runtime shares one bounded project cache so project managers are reused
+    // across requests and closed once with the app.
+    const project_cache = new mcp_project_cache();
+    const audit_log = new mcp_audit_log(`${config.memory.db_path}.mcp-audit.jsonl`, {
+        tenant_id: config.memory.tenant_id ?? 'default',
+    });
+    const runtime_for = (identity: catalog_identity, requested: string | null) => new mcp_runtime({
         catalog,
         identity,
         project_id: config.mcp_project_id,
@@ -173,11 +190,14 @@ export function create_long_memory_app(options: server_options = {}): long_memor
         ...(requested !== null && requested !== 'all' ? { space_id: requested } : {}),
         space_explicit: requested !== null,
         requested_space: requested,
-        audit_path: `${config.memory.db_path}.mcp-audit.jsonl`,
-        project_cache: project_cache ?? undefined,
+        audit: audit_log,
+        ...(config.source_ids ? { source_ids: config.source_ids } : {}),
+        project_cache,
+        ...(options.connector_registry ? { connector_registry: options.connector_registry } : {}),
     });
     const handler: RequestListener = async (request, response) => {
         const started_at = performance.now();
+        let request_runtime: mcp_runtime | null = null;
         let route_path = '/';
         let release = () => { };
         try {
@@ -193,7 +213,8 @@ export function create_long_memory_app(options: server_options = {}): long_memor
             const secured = url.pathname.startsWith('/v1/') || mcp_request;
             const identity = secured ? await authenticate(request, config, catalog) : catalog.legacy_identity();
             if (secured && config.log_auth) console.info(`[longmemory] authorized ${request.method} ${url.pathname} from ${request.socket.remoteAddress ?? 'unknown'}`);
-            const runtime = runtime_for(identity, requested, mcp_request ? mcp_projects : null);
+            request_runtime = runtime_for(identity, requested);
+            const runtime = request_runtime;
             if (mcp_request) {
                 const mcp = await mcp_handler(runtime);
                 await mcp.handler(request, response);
@@ -237,11 +258,14 @@ export function create_long_memory_app(options: server_options = {}): long_memor
             write(response, clean.status, { error: clean.body, meta: { duration_ms } }, started_at);
             metrics.observe(route_path, clean.status, duration_ms);
             release();
+        } finally {
+            await request_runtime?.close();
         }
     };
     let closing: Promise<void> | undefined;
     const close = () => (closing ??= (async () => {
-        await mcp_projects?.close();
+        await audit_log.flush();
+        await project_cache.close();
         await catalog.close();
         if (owns_memory) await memory.close();
     })());

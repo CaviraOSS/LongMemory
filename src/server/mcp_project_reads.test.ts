@@ -19,7 +19,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { default_connector_registry } from '../connectors/registry.js';
+import { create_connector_registry } from '../connectors/registry.js';
 import { control_db } from '../control/control_db.js';
 import { public_permission } from '../core/connectors/permission.js';
 import type { SourceDocument } from '../core/connectors/source_document.js';
@@ -29,9 +29,111 @@ import type { server_config } from './config.js';
 
 const api_key = 'test-key';
 
-// How a test reaches a server: its configuration, the client's credentials, and the store the
-// client's project writes go to.
-type mode = { config: server_config; auth: Record<string, string>; store: (app: long_memory_app) => long_memory };
+type fetch_hold_control = {
+    hold: () => Promise<void>;
+    holding: Promise<void>;
+    release: () => void;
+    ended_by: () => 'release' | 'timeout' | null;
+};
+
+// Connector hooks and counters belong to one test fixture; nothing here is shared across tests.
+type connector_test_state = {
+    connects_in_flight: number;
+    most_connects_in_flight: number;
+    waiting_connects: Array<() => void>;
+    next_fetch: fetch_hold_control | null;
+    flaky_root: string;
+    flaky_fails_next: boolean;
+    release_waiting: () => void;
+};
+
+const create_connector_state = (): connector_test_state => {
+    const state: connector_test_state = {
+        connects_in_flight: 0,
+        most_connects_in_flight: 0,
+        waiting_connects: [],
+        next_fetch: null,
+        flaky_root: '',
+        flaky_fails_next: false,
+        release_waiting: () => {
+            for (const release of state.waiting_connects.splice(0)) release();
+        },
+    };
+    return state;
+};
+
+// Builds test connectors on a per-server registry over the fixture's isolated state.
+const register_test_connectors = (registry: ReturnType<typeof create_connector_registry>, state: connector_test_state): void => {
+    // Connects wait until a second connect is in flight, as two first syncs racing over a slow
+    // network would. A connect that stays alone returns after 500 ms instead.
+    registry.register('test_slow_docs', (connector_config) => {
+        const connector = registry.load('docs', connector_config);
+        const connect = connector.connect.bind(connector);
+        connector.connect = async (options) => {
+            state.connects_in_flight += 1;
+            state.most_connects_in_flight = Math.max(state.most_connects_in_flight, state.connects_in_flight);
+            await new Promise<void>((resolve) => {
+                let done = false;
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    if (timer) clearTimeout(timer);
+                    const index = state.waiting_connects.indexOf(finish);
+                    if (index >= 0) state.waiting_connects.splice(index, 1);
+                    resolve();
+                };
+                state.waiting_connects.push(finish);
+                if (state.waiting_connects.length >= 2) {
+                    for (const release of [...state.waiting_connects]) release();
+                } else {
+                    timer = setTimeout(finish, 500);
+                    timer.unref?.();
+                }
+            });
+            state.connects_in_flight -= 1;
+            return connect(options);
+        };
+        return connector;
+    });
+
+    // The docs connector over release_documents, whose next sync waits in state.next_fetch's hold
+    // before it fetches.
+    registry.register('test_gated_docs', () => {
+        const connector = registry.load('docs');
+        const connect = connector.connect.bind(connector);
+        connector.connect = () => connect({ documents: release_documents });
+        const sync = connector.sync.bind(connector);
+        connector.sync = async function* (params) {
+            const hold = state.next_fetch;
+            state.next_fetch = null;
+            if (hold) await hold.hold();
+            yield* sync(params);
+        };
+        return connector;
+    });
+
+    // A local source of two TypeScript files, one calling the other, written under the test's
+    // directory. Its connector's next sync fails right after the store applied its first file, as
+    // a source that drops part way would.
+    registry.register('test_flaky_local', () => {
+        const connector = registry.load('local', { root: state.flaky_root });
+        const sync = connector.sync.bind(connector);
+        connector.sync = async function* (params) {
+            const failing = state.flaky_fails_next;
+            state.flaky_fails_next = false;
+            for await (const item of sync(params)) {
+                yield item;
+                if (failing) throw new Error('source page 2 unavailable');
+            }
+        };
+        return connector;
+    });
+};
+
+// How a test reaches a server: its configuration, the client's credentials, the store the
+// client's project writes go to, and this fixture's isolated connector state.
+type mode = { config: server_config; auth: Record<string, string>; store: (app: long_memory_app) => long_memory; state: connector_test_state };
 
 const legacy_config = (directory: string): server_config => ({
     host: '127.0.0.1',
@@ -69,10 +171,13 @@ const listen = (server: Server): Promise<string> => new Promise((resolve) => {
 });
 
 // A server on the mode's databases, and a client that sends each MCP call as its own request.
-const start = async ({ config, auth, store }: mode) => {
-    const app = create_long_memory_app({ config });
+const start = async ({ config, auth, store, state }: mode) => {
+    const registry = create_connector_registry();
+    register_test_connectors(registry, state);
+    const app = create_long_memory_app({ config, connector_registry: registry });
     const server = createServer(app.handler);
     const base = await listen(server);
+    let stopped = false;
     const rpc = async (method: string, params: Record<string, unknown>) => {
         const response = await fetch(`${base}/mcp`, {
             method: 'POST',
@@ -105,6 +210,11 @@ const start = async ({ config, auth, store }: mode) => {
         resource: async (uri: string): Promise<unknown> => JSON.parse((await rpc('resources/read', { uri }))?.contents?.[0]?.text ?? ''),
         store: () => store(app),
         stop: async () => {
+            if (stopped) return;
+            stopped = true;
+            state.next_fetch?.release();
+            state.next_fetch = null;
+            state.release_waiting();
             await new Promise<void>((resolve) => server.close(() => resolve()));
             await app.close();
         },
@@ -169,10 +279,10 @@ type summary = { open_tasks: string[]; current_decisions: string[] };
 // Makes write's project writes, then reads the project, restarts the server on the same databases
 // and reads it again. Every read from the kept project state must equal the restarted server's;
 // returns the restarted server's summary.
-const assert_kept_reads_equal_restart = async (mode: mode, write: (client: client) => Promise<void>): Promise<summary> => {
+const assert_kept_reads_equal_restart = async (mode: mode, write: (client: client, state: connector_test_state) => Promise<void>): Promise<summary> => {
     let client = await start(mode);
     try {
-        await write(client);
+        await write(client, mode.state);
         const kept = await read_project(client);
         await client.stop();
         client = await start(mode);
@@ -202,8 +312,12 @@ const hold_next_import = (store: long_memory): Promise<void> => {
             holding = false;
             started();
             const timer = setTimeout(release, 500);
-            await released;
-            clearTimeout(timer);
+            timer.unref?.();
+            try {
+                await released;
+            } finally {
+                clearTimeout(timer);
+            }
             return original(plan);
         }
         const result = await original(plan);
@@ -237,7 +351,7 @@ const in_directory = async (run: (directory: string) => Promise<void>) => {
     }
 };
 
-const legacy_mode = (directory: string): mode => ({ config: legacy_config(directory), auth: { 'x-api-key': api_key }, store: (app) => app.memory });
+const legacy_mode = (directory: string): mode => ({ config: legacy_config(directory), auth: { 'x-api-key': api_key }, store: (app) => app.memory, state: create_connector_state() });
 
 test('legacy mode: every project read after a run of MCP writes equals what a restarted server reads', () => in_directory(async (directory) => {
     const summary = await assert_kept_reads_equal_restart(legacy_mode(directory), write_project);
@@ -255,42 +369,24 @@ test('legacy mode: a task completed and reopened at once, the completion finishi
     assert.deepEqual(summary.open_tasks, ['Ship v2'], 'the task was reopened after it was completed');
 }));
 
-// Connects that each wait until a second connect is in flight, as two first syncs racing over a slow
-// network would. A connect that stays alone returns after 500 ms instead.
-let connects_in_flight = 0;
-let most_connects_in_flight = 0;
-let waiting_connects: Array<() => void> = [];
-default_connector_registry.register('test_slow_docs', (connector_config) => {
-    const connector = default_connector_registry.load('docs', connector_config);
-    const connect = connector.connect.bind(connector);
-    connector.connect = async (options) => {
-        connects_in_flight += 1;
-        most_connects_in_flight = Math.max(most_connects_in_flight, connects_in_flight);
-        await new Promise<void>((resolve) => {
-            waiting_connects.push(resolve);
-            if (waiting_connects.length === 2) waiting_connects.forEach((release) => release());
-            else setTimeout(resolve, 500);
-        });
-        connects_in_flight -= 1;
-        return connect(options);
-    };
-    return connector;
-});
-
 // Two overlapping first longmemory_sync_connector calls for one connector into one project.
 const assert_overlapping_first_syncs = async (mode: mode) => {
-    most_connects_in_flight = 0;
-    waiting_connects = [];
+    const state = mode.state;
+    state.connects_in_flight = 0;
+    state.most_connects_in_flight = 0;
+    state.waiting_connects = [];
     const client = await start(mode);
     try {
         await client.tool(...decision('Seed decision.'));
         const sync = () => client.tool('longmemory_sync_connector', { project_id: 'roadmap', connector_id: 'test_slow_docs' });
         await Promise.all([sync(), sync()]);
-        assert.equal(most_connects_in_flight, 2, 'both first syncs must connect at the same time');
+        assert.equal(state.most_connects_in_flight, 2, 'both first syncs must connect at the same time');
         const summary = await client.resource('longmemory://project/roadmap/summary') as { linked_sources: Array<{ connector_id: string }> };
         assert.deepEqual(summary.linked_sources.map((source) => source.connector_id), ['test_slow_docs'], 'the connector must be linked once');
     } finally {
+        state.release_waiting();
         await client.stop();
+        state.connects_in_flight = 0;
     }
 };
 
@@ -308,7 +404,7 @@ const release_documents: SourceDocument[] = [1, 2, 3].map((index) => ({
 // A source fetch the test holds until it calls release(), or for 2 s at most. A write that waits
 // for the held sync, as one queued behind it would, cannot let the test release it first, so the
 // hold then ends by itself and ended_by() says so.
-const fetch_hold = () => {
+const fetch_hold = (): fetch_hold_control => {
     let release = () => { };
     const released = new Promise<'release'>((resolve) => { release = () => resolve('release'); });
     let started = () => { };
@@ -317,43 +413,41 @@ const fetch_hold = () => {
     const hold = async () => {
         started();
         let timer: ReturnType<typeof setTimeout> | undefined;
-        ended_by = await Promise.race([released, new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), 2_000); })]);
-        clearTimeout(timer);
+        try {
+            ended_by = await Promise.race([
+                released,
+                new Promise<'timeout'>((resolve) => {
+                    timer = setTimeout(() => resolve('timeout'), 2_000);
+                    timer.unref?.();
+                }),
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
     };
     return { hold, holding, release, ended_by: () => ended_by };
 };
 
-// The docs connector over release_documents, whose next sync waits in next_fetch's hold before it
-// fetches.
-let next_fetch: ReturnType<typeof fetch_hold> | null = null;
-default_connector_registry.register('test_gated_docs', () => {
-    const connector = default_connector_registry.load('docs');
-    const connect = connector.connect.bind(connector);
-    connector.connect = () => connect({ documents: release_documents });
-    const sync = connector.sync.bind(connector);
-    connector.sync = async function* (params) {
-        const hold = next_fetch;
-        next_fetch = null;
-        if (hold) await hold.hold();
-        yield* sync(params);
-    };
-    return connector;
-});
-
 // A connector sync into the project, held while it fetches, and MCP writes made meanwhile: a
 // decision, a task finished and a note. The writes must finish while the sync still fetches.
-const writes_during_a_sync = async (client: client) => {
+const writes_during_a_sync = async (client: client, state: connector_test_state) => {
     await client.tool(...task_state('open'));
     const fetch = fetch_hold();
-    next_fetch = fetch;
+    state.next_fetch = fetch;
     const syncing = client.tool('longmemory_sync_connector', { project_id: 'roadmap', connector_id: 'test_gated_docs', dry_run: false });
-    await fetch.holding;
-    await client.tool(...decision('Decided during the sync.'));
-    await client.tool(...task_state('completed'));
-    await client.tool('longmemory_ingest', { project_id: 'roadmap', text: 'The release notes moved to the wiki.', source: 'test' });
-    fetch.release();
-    await syncing;
-    assert.equal(fetch.ended_by(), 'release', 'the writes must finish while the sync is still fetching, not wait for the sync');
+    try {
+        await fetch.holding;
+        await client.tool(...decision('Decided during the sync.'));
+        await client.tool(...task_state('completed'));
+        await client.tool('longmemory_ingest', { project_id: 'roadmap', text: 'The release notes moved to the wiki.', source: 'test' });
+        fetch.release();
+        await syncing;
+        assert.equal(fetch.ended_by(), 'release', 'the writes must finish while the sync is still fetching, not wait for the sync');
+    } finally {
+        state.next_fetch = null;
+        fetch.release();
+        await syncing.catch(() => undefined);
+    }
 };
 
 test('legacy mode: writes during a connector sync finish without waiting for it, and every read then equals a restarted server\'s', () => in_directory(async (directory) => {
@@ -362,42 +456,27 @@ test('legacy mode: writes during a connector sync finish without waiting for it,
     assert.deepEqual(summary.open_tasks, [], 'the task finished during the sync');
 }));
 
-// A local source of two TypeScript files, one calling the other, written under the test's directory.
-// Its connector's next sync fails right after the store applied its first file, as a source that
-// drops part way would.
-let flaky_root = '';
-let flaky_fails_next = false;
-default_connector_registry.register('test_flaky_local', () => {
-    const connector = default_connector_registry.load('local', { root: flaky_root });
-    const sync = connector.sync.bind(connector);
-    connector.sync = async function* (params) {
-        const failing = flaky_fails_next;
-        flaky_fails_next = false;
-        for await (const item of sync(params)) {
-            yield item;
-            if (failing) throw new Error('source page 2 unavailable');
-        }
-    };
-    return connector;
-});
-
 // A sync of the flaky source that fails after importing one file, then one that succeeds.
-const failed_then_successful_sync = async (client: client) => {
+const failed_then_successful_sync = async (client: client, state: connector_test_state) => {
     await client.tool(...decision('Seed decision.'));
     const sync = { project_id: 'roadmap', connector_id: 'test_flaky_local', dry_run: false };
-    flaky_fails_next = true;
-    assert.match(await client.failing_tool('longmemory_sync_connector', sync), /source page 2 unavailable/, 'the sync must fail with the source\'s error');
-    const next = await client.tool('longmemory_sync_connector', sync) as { unchanged: number };
-    assert.ok(next.unchanged > 0, 'the cursor the failed sync advanced must make the next sync skip the file it imported');
+    state.flaky_fails_next = true;
+    try {
+        assert.match(await client.failing_tool('longmemory_sync_connector', sync), /source page 2 unavailable/, 'the sync must fail with the source\'s error');
+        const next = await client.tool('longmemory_sync_connector', sync) as { unchanged: number };
+        assert.ok(next.unchanged > 0, 'the cursor the failed sync advanced must make the next sync skip the file it imported');
+    } finally {
+        state.flaky_fails_next = false;
+    }
 };
 
 // Every read after a failed then a successful sync must equal a restarted server's, and a server
 // started once more must find both files' functions, so the comparison is not of two empty graphs.
 const assert_failed_sync_reads_equal_restart = async (mode: mode, directory: string) => {
-    flaky_root = join(directory, 'source');
-    mkdirSync(flaky_root);
-    writeFileSync(join(flaky_root, 'alpha.ts'), 'export function alphaRelease(): number {\n    return betaRelease() + 1;\n}\n');
-    writeFileSync(join(flaky_root, 'beta.ts'), 'export function betaRelease(): number {\n    return 2;\n}\n');
+    mode.state.flaky_root = join(directory, 'source');
+    mkdirSync(mode.state.flaky_root);
+    writeFileSync(join(mode.state.flaky_root, 'alpha.ts'), 'export function alphaRelease(): number {\n    return betaRelease() + 1;\n}\n');
+    writeFileSync(join(mode.state.flaky_root, 'beta.ts'), 'export function betaRelease(): number {\n    return 2;\n}\n');
     await assert_kept_reads_equal_restart(mode, failed_then_successful_sync);
     const client = await start(mode);
     try {
@@ -425,6 +504,7 @@ const control_mode = (directory: string): mode => {
             if (!auth.ok) throw new Error(`the test token did not authenticate: ${auth.code}`);
             return app.catalog.memory_for(app.catalog.spaces(auth.identity)[0]);
         },
+        state: create_connector_state(),
     };
 };
 

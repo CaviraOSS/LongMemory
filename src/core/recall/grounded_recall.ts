@@ -19,6 +19,7 @@ import {
     freshness_score,
     type GroundingScoreWeights,
 } from '../grounding/grounding_score.js';
+import type { GroundedFact } from '../grounding/exocortex.js';
 import type { WorldDBAdapter } from '../grounding/worlddb_adapter.js';
 import type { HydroEdge } from '../types/hydro_edge.js';
 import type { HydroNode } from '../types/hydro_node.js';
@@ -94,16 +95,19 @@ export function grounded_recall(query: GroundedQuery, deps: GroundedDeps): Groun
     );
 
     // Step 4: find endocortex memories related to the query.
-    const retrieved = deps.index.active_nodes(plan.world_ids);
+    const retrieved_iterator = deps.index.iterate_active_nodes?.(plan.world_ids) ?? deps.index.active_nodes(plan.world_ids);
     const relevance = prepare_subject_relevance(plan.intent.terms, plan.resolved_entities);
-    const endocortex = retrieved.filter(
-        (node) => node.world.zone === 'endocortex' && is_subject_relevant(node, relevance),
-    );
+    const endocortex: HydroNode[] = [];
+    let retrieved_count = 0;
+    for (const node of retrieved_iterator) {
+        retrieved_count++;
+        if (node.world.zone === 'endocortex' && is_subject_relevant(node, relevance)) endocortex.push(node);
+    }
 
-    // Step 5: map each memory to its exocortex fact via grounds edges or ref.
-    const fact_ref_of = new Map<string, string>();
+    // Step 5: map each memory to its exocortex fact via its grounding ref or grounds edge.
+    const grounds_target_of = new Map<string, string>();
     for (const edge of deps.grounds_edges ?? []) {
-        if (edge.type === 'grounds') fact_ref_of.set(edge.from, edge.to);
+        if (edge.type === 'grounds') grounds_target_of.set(edge.from, edge.to);
     }
 
     const thresholds = {
@@ -116,8 +120,27 @@ export function grounded_recall(query: GroundedQuery, deps: GroundedDeps): Groun
     const candidates: GroundedCandidateTrace[] = [];
 
     for (const node of endocortex) {
-        const fact_ref = fact_ref_of.get(node.id) ?? node.grounding.worlddb_ref;
-        const fact = fact_ref ? deps.worlddb.get(fact_ref) : null;
+        // A grounds edge targets the exocortex node, whose own grounding ref points at the fact.
+        // Prefer refs that resolve in the WorldDB, including the edge target's ref, and only treat
+        // the raw edge target as a fact ref when it resolves.
+        const claimed_refs: string[] = [];
+        if (node.grounding.worlddb_ref) claimed_refs.push(node.grounding.worlddb_ref);
+        const edge_target = grounds_target_of.get(node.id);
+        if (edge_target) {
+            const target_ref = deps.get_node?.(edge_target)?.grounding.worlddb_ref;
+            if (target_ref) claimed_refs.push(target_ref);
+            claimed_refs.push(edge_target);
+        }
+        let fact_ref: string | null = claimed_refs[0] ?? null;
+        let fact: GroundedFact | null = null;
+        for (const ref of claimed_refs) {
+            const candidate = deps.worlddb.get(ref);
+            if (candidate) {
+                fact_ref = ref;
+                fact = candidate;
+                break;
+            }
+        }
 
         if (!fact) {
             // Rule 1/3: ungrounded -> only subjective context, never a grounded answer.
@@ -203,7 +226,8 @@ export function grounded_recall(query: GroundedQuery, deps: GroundedDeps): Groun
 
     // Rule 2: fresher, stronger grounding ranks higher.
     items.sort((a, b) => b.grounding_score - a.grounding_score || b.freshness - a.freshness);
-    const ranked = query.k != null ? items.slice(0, query.k) : items;
+    const limit = query.k == null ? null : Number.isFinite(query.k) ? Math.max(0, Math.floor(query.k)) : query.k > 0 ? null : 0;
+    const ranked = limit === null ? items : items.slice(0, limit);
 
     // Step 9: grounded context + trace.
     const context = build_context_packet(ranked, query.token_budget ?? Number.POSITIVE_INFINITY);
@@ -213,7 +237,7 @@ export function grounded_recall(query: GroundedQuery, deps: GroundedDeps): Groun
         intent: plan.intent,
         resolved_entities: plan.resolved_entities,
         selected_worlds: plan.world_ids,
-        retrieved: retrieved.length,
+        retrieved: retrieved_count,
         endocortex: endocortex.length,
         grounded_accepted: ranked.length,
         rejected: candidates.filter((c) => !c.accepted).length,

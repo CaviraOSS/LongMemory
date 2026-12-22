@@ -221,3 +221,42 @@ GET /v1/stats
 ```
 
 Returns store type and counts for nodes, edges, worlds, entities, grounded facts, and working memory, plus cold-log and consolidation status.
+The `efficiency` object reports embedding cache hits and estimated tokens omitted
+by budget for project context packets and strict/associative recall packets.
+Recall counters include session turns filtered by strict recall, separated into
+superseded and other quality-gate rejections; permission-denied turns are not
+counted. A turn can be counted again on a later recall. These counters cover the
+current memory instance's lifetime, are not billing figures, and reset when the
+instance restarts. Project context may invoke recall internally, so its savings
+and recall savings should not be summed. `archived_session_turns` is instead a
+current count of retained superseded session turns and survives restarts.
+# Space quotas
+
+`GET /v1/space/quota?space=personal` reports the limits and current usage for one
+space. `PUT` to the same URL accepts `{ "memories": 10000, "embeddings": 10000 }`;
+each limit is a non-negative integer or `null` for unlimited. Only a personal
+space owner or team admin can read or change these settings. The `space` query
+parameter can also name `team:<id>`, or the space can be selected with the
+`X-LongMemory-Space` header. Quotas require SQLite.
+
+The memory count includes every retained node, including superseded nodes. The
+embedding count is the number of retained nodes with a stored semantic vector;
+it does not count the separate embedding cache or external API requests. Limits
+may be lowered below existing usage, in which case further applicable inserts
+are rejected until usage falls or the limit is raised. Writes that exceed a
+limit return HTTP 429 with code `quota_exceeded`.
+
+`GET /v1/space/export?space=personal` exports stored provenance and audit records
+for a single SQLite space. It has the same owner/admin restriction as quota
+administration and applies node permissions to each provenance record. An audit
+record is omitted if any affected node is missing or unreadable. Audit records
+contain their type, timestamp, and affected node IDs; raw ingest traces are not
+included. Connector imports committed after this feature is installed are also
+recorded. MCP's separate JSONL tool-operation log is not part of this export.
+
+Use `limit` (1–1000, default 100) to page each stream. Pass `next_node_after` as
+`node_after` and `next_audit_after` as `audit_after` in the next request. When a
+stream's next cursor is `null`, set `node_done=1` or `audit_done=1` respectively
+in subsequent requests to avoid reading that stream again. A page can be empty
+after permission filtering and still have a next cursor. Export is a live view,
+not a point-in-time snapshot.

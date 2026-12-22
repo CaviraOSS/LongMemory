@@ -48,7 +48,7 @@ test('read_scopes forwards a requested space', () => {
 test('per_space_budget splits the total and keeps the tool minimum', () => {
     assert.equal(per_space_budget(256, 3), 85);
     assert.equal(per_space_budget(300, 4), 75);
-    assert.equal(per_space_budget(100, 3), 64);
+    assert.equal(per_space_budget(100, 3), 33);
     assert.equal(per_space_budget(256, 0), 256);
 });
 

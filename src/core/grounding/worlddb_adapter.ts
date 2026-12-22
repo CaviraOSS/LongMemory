@@ -20,6 +20,11 @@ export interface WorldDBAdapter {
     get(ref: string): GroundedFact | null;
     search(query: string): GroundedFact[];
     validate(ref: string): boolean;
+    size?(): number;
+    upsert?(fact: GroundedFact): GroundedFact;
+    checkpoint?(): unknown;
+    commit?(checkpoint: unknown): void;
+    rollback?(checkpoint: unknown): void;
     subscribe?(handler: (event: WorldUpdateEvent) => void): () => void;
 }
 
@@ -60,6 +65,10 @@ export class InMemoryWorldDB implements WorldDBAdapter {
         return this.facts.has(ref);
     }
 
+    size(): number {
+        return this.facts.size;
+    }
+
     snapshot(): InMemoryWorldDBSnapshot {
         return structuredClone(this.facts);
     }
@@ -70,13 +79,14 @@ export class InMemoryWorldDB implements WorldDBAdapter {
         return checkpoint;
     }
 
-    commit(checkpoint: in_memory_worlddb_checkpoint): void {
-        if (!this.checkpoints.delete(checkpoint)) throw new Error('InMemoryWorldDB: unknown checkpoint');
+    commit(checkpoint: unknown): void {
+        if (!this.checkpoints.delete(checkpoint as in_memory_worlddb_checkpoint)) throw new Error('InMemoryWorldDB: unknown checkpoint');
     }
 
-    rollback(checkpoint: in_memory_worlddb_checkpoint): void {
-        if (!this.checkpoints.delete(checkpoint)) throw new Error('InMemoryWorldDB: unknown checkpoint');
-        for (const [ref, fact] of checkpoint.facts) {
+    rollback(checkpoint: unknown): void {
+        const typed = checkpoint as in_memory_worlddb_checkpoint;
+        if (!this.checkpoints.delete(typed)) throw new Error('InMemoryWorldDB: unknown checkpoint');
+        for (const [ref, fact] of typed.facts) {
             if (fact === undefined) this.facts.delete(ref);
             else this.facts.set(ref, fact);
         }
