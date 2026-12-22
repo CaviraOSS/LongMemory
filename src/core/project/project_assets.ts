@@ -195,7 +195,7 @@ const bindings_from = (value: unknown): memory_asset_binding[] => Array.isArray(
     }];
 }) : [];
 
-const from_node = (node: HydroNode): memory_asset => ({
+export const memory_asset_from_node = (node: HydroNode): memory_asset => ({
     asset_id: String(node.metadata.asset_id), node_id: node.id, project_id: String(node.metadata.project_id),
     type: enum_value(node.metadata.asset_type, asset_types, 'chat_memory'), name: String(node.metadata.asset_name ?? ''),
     description: String(node.metadata.asset_description ?? ''), owner_id: String(node.metadata.asset_owner_id ?? ''),
@@ -223,7 +223,7 @@ const asset_nodes = async (manager: project_memory, project_id: string): Promise
 export async function list_memory_assets(manager: project_memory, project_id: string, include_terminal = false): Promise<memory_asset[]> {
     const latest = new Map<string, memory_asset>();
     for (const node of await asset_nodes(manager, project_id)) {
-        const asset = from_node(node);
+        const asset = memory_asset_from_node(node);
         const prior = latest.get(asset.asset_id);
         if (!prior || asset.version > prior.version || asset.version === prior.version && asset.updated_at > prior.updated_at) latest.set(asset.asset_id, asset);
     }

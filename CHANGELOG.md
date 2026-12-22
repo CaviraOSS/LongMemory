@@ -20,6 +20,55 @@ the end of this file for historical context.
 
 ## [Unreleased]
 
+### Fixes
+
+- Fixed GitHub file and directory listings repeating the first page. Invalid
+  offsets and ambiguous mixed listing cursors now raise `invalid_cursor`.
+
+## [2.1.4] - 2026-12-22
+
+### Security
+
+- Cleared every reported dependency advisory (`pnpm audit`: 153 → 0, and
+  `pnpm audit --prod`: 99 → 0).
+- Bumped `@modelcontextprotocol/sdk` to `^1.32.0` (six advisories, including
+  server bearer-auth and HTTP transport issues), `zod` to `^4.6.6` (unbounded
+  memory use while validating oversized constants), and `mammoth` to `^1.12.3`
+  (ReDoS in the style-map tokenizer).
+- Pinned patched transitive versions through pnpm `overrides` in
+  `pnpm-workspace.yaml` for `proxy-addr`, `cross-spawn`, `body-parser`,
+  `fast-uri`, `hono`, `@hono/node-server`, `ip-address`, `qs`, `semver`,
+  `@xmldom/xmldom`, `lodash`, `tar`, `ws`, `uuid`, `glob`, `minimatch`,
+  `brace-expansion`, `axios`, `follow-redirects`, `form-data`, `handlebars`,
+  `js-yaml`, `markdown-it`, `stream-json`, `undici`, `parse5`, `css-what`,
+  `@azure/msal-node`, and `esbuild`.
+- Fixed seven code-level advisories:
+  - The dashboard proxy validates normalized path segments and the final
+    upstream URL, so `..` segments cannot escape `/v1` while the server API key
+    is attached.
+  - Entity records store a digest of context tokens instead of memory text, and
+    entity reads return neither context tokens nor drift context.
+  - Recall and explain enforce each asset's visibility and ACL, so teammates
+    cannot read private or denied assets from a shared project.
+  - Consolidation inherits the strictest source permission instead of emitting
+    unrestricted nodes, and consolidations that span privacy scopes are
+    readable by nobody.
+  - `longmemory serve` re-runs the API-key exposure guard after `--host` and
+    `--mcp-http` overrides.
+  - `::` and other wildcard binds are no longer classified as loopback, so they
+    require an API key.
+  - The HTTP server rejects unexpected `Host` headers on loopback binds and
+    cross-site `Origin` headers unless the origin is configured.
+
+### AssetFeed embeddings
+
+- Added an `assetfeed` embedding provider (`ASSETFEED_API_KEY`) that batches up to 64 inputs per request and sends query/document input types.
+
+### Dashboard documentation
+
+- Clarified that dashboard chat assembles answers locally from retrieved memories
+  without calling a chat LLM, and corrected its backend error message to port 7331.
+
 ### Python SDK and package registry migration
 
 - Added `packages/longmemory-py`, a zero-runtime-dependency Python HTTP client
@@ -56,8 +105,16 @@ the end of this file for historical context.
 
 ### Fixes
 
-- Fixed GitHub file and directory listings repeating the first page when
-  callers followed the cursor through a filtered repository tree.
+- The filesystem connector's `follow_symlinks` option follows symbolic links:
+  linked files are listed and fetched, linked directories are walked, and a
+  link back to an enclosing directory is skipped. Before, every link was
+  skipped even with the option on.
+- RSS, Atom and sitemap connectors decode numeric character references
+  (`&#039;`, `&#x2014;`) and `&apos;` in titles, links and summaries, which were
+  shown as written.
+- A REST connector that reads a total (`total_path`) or item size (`fields.size`)
+  of 0 reports 0 instead of null, so an empty collection or a zero-byte item is
+  no longer shown as unknown.
 - A path parameter of the HTTP API whose percent escape does not decode, such as
   `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
   a 500 `internal_error`.

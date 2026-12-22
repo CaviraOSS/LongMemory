@@ -68,3 +68,14 @@ export function entity_context(entity: Entity): string[] {
     const ctx = entity.metadata['context'];
     return Array.isArray(ctx) ? (ctx as string[]) : [];
 }
+
+// Context tokens and drift notes are scoring inputs, never part of a readable record. Dropping them
+// here also covers rows written before context was stored as a digest.
+export function redact_entity_context(entity: Entity): Entity {
+    const { context: _context, ...metadata } = entity.metadata;
+    return {
+        ...entity,
+        metadata,
+        drift_history: entity.drift_history.map((entry) => ({ ...entry, from_context: '', to_context: '' })),
+    };
+}

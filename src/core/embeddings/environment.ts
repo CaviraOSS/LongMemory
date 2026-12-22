@@ -16,7 +16,7 @@
 import type { embedding_provider_config, embedding_provider_dependencies, embedding_provider_name, embedding_tier } from './types.js';
 import { create_embedding_stack } from './stack.js';
 
-const providers = new Set<embedding_provider_name>(['openai', 'gemini', 'nvidia', 'aws', 'ollama', 'local', 'siray', 'synthetic']);
+const providers = new Set<embedding_provider_name>(['openai', 'gemini', 'nvidia', 'aws', 'ollama', 'local', 'siray', 'assetfeed', 'synthetic']);
 const tiers = new Set<embedding_tier>(['fast', 'smart', 'deep', 'hybrid']);
 const value = (env: NodeJS.ProcessEnv, ...keys: string[]) => keys.map((key) => env[key]?.trim()).find(Boolean);
 const number_value = (env: NodeJS.ProcessEnv, keys: string[], fallback: number, min = 0) => {
@@ -74,6 +74,9 @@ export function load_embedding_environment(env: NodeJS.ProcessEnv = process.env)
         siray_api_key: value(env, 'SIRAY_API_TOKEN', 'OM_SIRAY_API_TOKEN'),
         siray_base_url: value(env, 'LONGMEMORY_SIRAY_BASE_URL', 'OM_SIRAY_BASE_URL') ?? 'https://api.siray.ai/v1',
         siray_model: value(env, 'LONGMEMORY_SIRAY_EMBEDDING_MODEL', 'OM_SIRAY_MODEL') ?? 'text-embedding-3-small',
+        assetfeed_api_key: value(env, 'ASSETFEED_API_KEY'),
+        assetfeed_base_url: value(env, 'LONGMEMORY_ASSETFEED_BASE_URL') ?? 'https://api.assetfeed.com/api/v1/models',
+        assetfeed_model: value(env, 'LONGMEMORY_ASSETFEED_EMBEDDING_MODEL') ?? 'assetfeed/assetfeed-embed-v1',
         local_url: value(env, 'LONGMEMORY_LOCAL_EMBEDDING_URL', 'OM_LOCAL_MODEL_URL'),
         local_model: value(env, 'LONGMEMORY_LOCAL_EMBEDDING_MODEL', 'LOCAL_MODEL_PATH', 'OM_LOCAL_MODEL_PATH') ?? 'local-model',
     };

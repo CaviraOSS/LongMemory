@@ -14,6 +14,7 @@
 
 
 import { control_error } from '../../control/errors.js';
+import type { HydroNode } from '../../core/types/hydro_node.js';
 
 export class api_error extends Error {
     constructor(
@@ -93,6 +94,7 @@ export type permission_context_input = {
     project_ids?: string[];
     source_ids?: string[];
     allow_private?: boolean;
+    node_allowed?: (node: HydroNode) => boolean;
 };
 
 export function optional_permission_context(value: Record<string, unknown>, key = 'permission_context'): permission_context_input | undefined {

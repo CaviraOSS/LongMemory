@@ -14,6 +14,7 @@
 
 
 import { NextRequest, NextResponse } from 'next/server'
+import { proxy_target_allowed, safe_proxy_segments } from '../../../../lib/proxy_path.mjs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -213,10 +214,8 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
 // `/mcp` is never proxied here: it is a privileged, stateful transport and this
 // route has no caller auth of its own, so reaching it would hand the injected
 // server API key to anyone who can load the dashboard.
-function isProxyAllowed(path: string): boolean {
-    if (path === 'health') return true
-    if (path === 'v1' || path.startsWith('v1/')) return true
-    return false
+function forbidden(path: string) {
+    return NextResponse.json({ error: 'forbidden', message: `Path "${path}" is not exposed through the dashboard proxy` }, { status: 403 })
 }
 
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) {
@@ -225,8 +224,10 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
     try {
         const adapted = await compatibility(req, path)
         if (adapted) return adapted
-        if (!isProxyAllowed(path)) return NextResponse.json({ error: 'forbidden', message: `Path "${path}" is not exposed through the dashboard proxy` }, { status: 403 })
-        const target = new URL(`${backend}/${parts.map(encodeURIComponent).join('/')}`)
+        const segments = safe_proxy_segments(parts)
+        if (!segments) return forbidden(path)
+        const target = new URL(`${backend}/${segments.map(encodeURIComponent).join('/')}`)
+        if (!proxy_target_allowed(target)) return forbidden(path)
         req.nextUrl.searchParams.forEach((value, key) => target.searchParams.append(key, value))
         const init: RequestInit = { method: req.method, headers: headers(!['GET', 'HEAD'].includes(req.method)), cache: 'no-store' }
         if (!['GET', 'HEAD'].includes(req.method)) init.body = await req.arrayBuffer()

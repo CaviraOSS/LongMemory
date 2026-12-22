@@ -16,6 +16,7 @@
 import type { public_recall_query, recall_mode } from '../../core/create_memory.js';
 import type { catalog_identity, space_descriptor } from '../../control/space_catalog.js';
 import { control_error } from '../../control/errors.js';
+import { asset_node_filter } from '../../mcp/security/permissions.js';
 import { merge_scoped_recall, per_space_budget } from '../../mcp/tools/read_scope.js';
 import type { permission_context_input } from '../middleware/errors.js';
 import type { route_handler } from '../app.js';
@@ -72,8 +73,11 @@ export const recall_route: route_handler = async ({ body, config, runtime, ident
     void _permission;
     const scopes = runtime.read_scopes(requested);
     const permission_for = (space: space_descriptor): permission_context_input | undefined => {
-        if (!permission_context) return default_permission(runtime);
-        return config.control_db_path ? narrow_permission(permission_context, identity, space, runtime.resolve_project_id()) : permission_context;
+        const base = permission_context
+            ? (config.control_db_path ? narrow_permission(permission_context, identity, space, runtime.resolve_project_id()) : permission_context)
+            : default_permission(runtime);
+        // Asset ACLs are server-side, so a caller-supplied permission context cannot drop them.
+        return { ...base, node_allowed: asset_node_filter(runtime.for_space(space.id).access) };
     };
 
     if (scopes === 'all') {
