@@ -25,9 +25,15 @@ export const supersedes_handler: EdgeHandler = {
         const old_node = ctx.get_node(edge.to);
         const new_node = ctx.get_node(edge.from);
         const now = ctx.now;
+        const old_valid_from = old_node.temporal.valid_from;
+        const replacement_start = new_node.temporal.valid_from;
+        const target_end = Math.max(old_valid_from, replacement_start);
+        const next_end = old_node.temporal.valid_to === null
+            ? target_end
+            : Math.min(old_node.temporal.valid_to, target_end);
 
-        if (old_node.temporal.valid_to === null || old_node.temporal.valid_to > now) {
-            ctx.update_node_temporal(old_node.id, { valid_to: now });
+        if (old_node.temporal.valid_to === null || old_node.temporal.valid_to > next_end) {
+            ctx.update_node_temporal(old_node.id, { valid_to: next_end });
         }
         ctx.update_node_temporal(old_node.id, { superseded_at: now });
         ctx.update_node_state(old_node.id, { status: 'superseded' });

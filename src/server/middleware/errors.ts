@@ -15,6 +15,8 @@
 
 import { control_error } from '../../control/errors.js';
 import type { HydroNode } from '../../core/types/hydro_node.js';
+import { IngestTransactionError } from '../../core/engine/ingest_transaction.js';
+import { not_found_error, permission_error } from '../../mcp/security/errors.js';
 
 export class api_error extends Error {
     constructor(
@@ -33,6 +35,27 @@ export type clean_api_error = {
 };
 
 export function clean_error(error: unknown): clean_api_error {
+    // Unwrap ingest transaction wrappers so typed and validation errors map to their HTTP status.
+    const seen = new Set<unknown>();
+    let cause = error;
+    while (cause && typeof cause === 'object' && 'cause' in cause && !seen.has(cause)) {
+        seen.add(cause);
+        const next = (cause as { cause?: unknown }).cause;
+        if (!(cause instanceof IngestTransactionError)) break;
+        cause = next;
+    }
+    if (cause instanceof Error && (cause as Error & { code?: string }).code === 'SQLITE_CONSTRAINT_TRIGGER' && /^(memory|embedding) quota exceeded$/.test(cause.message)) {
+        return { status: 429, body: { code: 'quota_exceeded', message: cause.message } };
+    }
+    if (cause instanceof Error && cause.message.startsWith('invalid contract:')) {
+        return { status: 400, body: { code: 'validation_error', message: cause.message } };
+    }
+    if (cause instanceof permission_error) {
+        return { status: 403, body: { code: cause.code, message: cause.message } };
+    }
+    if (cause instanceof not_found_error) {
+        return { status: 404, body: { code: cause.code, message: cause.message } };
+    }
     if (error instanceof control_error) {
         return { status: error.status, body: { code: error.code, message: error.message } };
     }
@@ -101,6 +124,10 @@ export function optional_permission_context(value: Record<string, unknown>, key 
     optional_record(value, key);
     const item = value[key] as Record<string, unknown> | undefined;
     if (item === undefined) return undefined;
+    const supported = new Set(['user_id', 'team_ids', 'project_ids', 'source_ids', 'allow_private']);
+    for (const field of Object.keys(item)) {
+        if (!supported.has(field)) throw new api_error(400, 'validation_error', `${key}.${field} is not supported`);
+    }
     optional_string(item, 'user_id');
     optional_array(item, 'team_ids', 'string');
     optional_array(item, 'project_ids', 'string');

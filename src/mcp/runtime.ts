@@ -16,6 +16,7 @@
 import { basename, resolve } from 'node:path';
 import { create_memory, type long_memory } from '../core/create_memory.js';
 import type { ConnectorRegistry } from '../core/connectors/connector_registry.js';
+import { create_connector_registry } from '../connectors/registry.js';
 import { project_memory } from '../core/project/project_memory.js';
 import type { World } from '../core/types/world.js';
 import type { catalog_identity, space_catalog, space_descriptor } from '../control/space_catalog.js';
@@ -33,8 +34,10 @@ export type mcp_runtime_config = {
     project_id?: string | null;
     team_ids?: readonly string[];
     roles?: readonly string[];
+    source_ids?: readonly string[];
     agent_id?: string | null;
     framework?: string | null;
+    task_id?: string | null;
     cwd?: string;
     read_only?: boolean;
     allowed_tools?: readonly mcp_tool_name[];
@@ -60,30 +63,116 @@ export const current_project_id = (cwd: string) => basename(resolve(cwd)).toLowe
 // Only writable runtimes add managers, so every project write goes through the shared one; reads,
 // including read-only runtimes', use it when it exists. close() closes the managers once any build
 // in progress settles; runtimes never close them.
+type project_cache_entry = {
+    memory: long_memory;
+    project_id: string;
+    built: Promise<project_memory>;
+    last_used: number;
+};
+
+export type mcp_project_cache_options = {
+    max_entries?: number;
+    ttl_ms?: number;
+    now?: () => number;
+};
+
 export class mcp_project_cache {
-    private readonly projects = new Map<long_memory, Map<string, Promise<project_memory>>>();
+    private readonly entries = new Map<long_memory, Map<string, project_cache_entry>>();
+    private readonly closing = new WeakMap<project_memory, Promise<void>>();
+    private readonly evictions = new Set<Promise<void>>();
+    private readonly max_entries: number;
+    private readonly ttl_ms: number;
+    private readonly now: () => number;
+    private size = 0;
+
+    constructor(options: mcp_project_cache_options = {}) {
+        this.max_entries = Math.max(1, options.max_entries ?? 256);
+        this.ttl_ms = Math.max(1, options.ttl_ms ?? 5 * 60_000);
+        this.now = options.now ?? Date.now;
+    }
+
+    private fresh(entry: project_cache_entry): boolean {
+        return this.now() - entry.last_used <= this.ttl_ms;
+    }
+
+    private drop(memory: long_memory, project_id: string, entry: project_cache_entry): void {
+        const projects = this.entries.get(memory);
+        if (projects?.get(project_id) !== entry) return;
+        projects.delete(project_id);
+        if (!projects.size) this.entries.delete(memory);
+        this.size--;
+        const closing = entry.built.then((manager) => this.close_manager(manager), () => undefined);
+        this.evictions.add(closing);
+        void closing.finally(() => this.evictions.delete(closing));
+    }
+
+    private close_manager(manager: project_memory): Promise<void> {
+        const existing = this.closing.get(manager);
+        if (existing) return existing;
+        const closing = manager.close();
+        this.closing.set(manager, closing);
+        return closing;
+    }
+
+    private prune(): void {
+        for (const [memory, projects] of this.entries) {
+            for (const [project_id, entry] of projects) {
+                if (!this.fresh(entry)) this.drop(memory, project_id, entry);
+            }
+        }
+        while (this.size > this.max_entries) {
+            let oldest: { memory: long_memory; project_id: string; entry: project_cache_entry } | null = null;
+            for (const [memory, projects] of this.entries) {
+                for (const [project_id, entry] of projects) {
+                    if (!oldest || entry.last_used < oldest.entry.last_used) oldest = { memory, project_id, entry };
+                }
+            }
+            if (!oldest) break;
+            this.drop(oldest.memory, oldest.project_id, oldest.entry);
+        }
+    }
 
     get(memory: long_memory, project_id: string): Promise<project_memory> | undefined {
-        return this.projects.get(memory)?.get(project_id);
+        this.prune();
+        const entry = this.entries.get(memory)?.get(project_id);
+        if (!entry) return undefined;
+        entry.last_used = this.now();
+        return entry.built;
     }
 
     // Concurrent callers that miss share one build; a build that fails is dropped so the next call retries.
     create(memory: long_memory, project_id: string, build: () => Promise<project_memory>): Promise<project_memory> {
-        let projects = this.projects.get(memory);
-        if (!projects) this.projects.set(memory, projects = new Map());
+        this.prune();
+        let projects = this.entries.get(memory);
+        if (!projects) this.entries.set(memory, projects = new Map());
         const cached = projects.get(project_id);
-        if (cached) return cached;
+        if (cached) {
+            cached.last_used = this.now();
+            return cached.built;
+        }
         const built = build();
-        projects.set(project_id, built);
-        built.catch(() => { if (projects.get(project_id) === built) projects.delete(project_id); });
+        const entry: project_cache_entry = { memory, project_id, built, last_used: this.now() };
+        projects.set(project_id, entry);
+        this.size++;
+        this.prune();
+        built.catch(() => {
+            if (this.entries.get(memory)?.get(project_id) === entry) {
+                projects.delete(project_id);
+                if (!projects.size) this.entries.delete(memory);
+                this.size--;
+            }
+        });
         return built;
     }
 
     async close(): Promise<void> {
-        const builds = [...this.projects.values()].flatMap((projects) => [...projects.values()]);
-        this.projects.clear();
-        for (const result of await Promise.allSettled(builds)) {
-            if (result.status === 'fulfilled') await result.value.close();
+        const entries = [...this.entries.values()].flatMap((projects) => [...projects.values()]);
+        this.entries.clear();
+        this.size = 0;
+        const pending = entries.map((entry) => entry.built);
+        await Promise.allSettled([...this.evictions]);
+        for (const result of await Promise.allSettled(pending)) {
+            if (result.status === 'fulfilled') await this.close_manager(result.value);
         }
     }
 }
@@ -106,6 +195,8 @@ export class mcp_runtime {
     private readonly project_cache: mcp_project_cache | null;
     private projects = new Map<string, project_memory>();
     private owns_projects = true;
+    private pins = new Map<string, () => void>();
+    private owns_pins = true;
 
     constructor(config: mcp_runtime_config = {}) {
         this.cwd = resolve(config.cwd ?? process.cwd());
@@ -134,8 +225,10 @@ export class mcp_runtime {
             access = {
                 ...catalog.access_for(identity, space),
                 project_id,
+                ...(config.source_ids !== undefined ? { source_ids: [...config.source_ids] } : {}),
                 agent_id: config.agent_id ?? null,
                 framework: config.framework ?? null,
+                ...(config.task_id !== undefined ? { task_id: config.task_id } : {}),
                 allowed_tools: create_tool_allowlist(config.allowed_tools),
             };
         } else {
@@ -173,10 +266,13 @@ export class mcp_runtime {
                 project_id,
                 team_ids: config.team_ids ?? [],
                 roles: config.roles ?? [],
+                ...(config.source_ids !== undefined ? { source_ids: [...config.source_ids] } : {}),
                 agent_id: config.agent_id ?? null,
                 framework: config.framework ?? null,
+                ...(config.task_id !== undefined ? { task_id: config.task_id } : {}),
                 read_only: config.read_only ?? false,
                 allowed_tools: create_tool_allowlist(config.allowed_tools),
+                allow_private: true,
             };
         }
 
@@ -190,7 +286,10 @@ export class mcp_runtime {
         this.legacy_memory = legacy_memory;
         this.owns_memory = owns_memory;
         this.access = access;
-        this.audit = config.audit ?? new mcp_audit_log(config.audit_path ?? (config.db_path ? `${config.db_path}.mcp-audit.jsonl` : null));
+        this.audit = config.audit ?? new mcp_audit_log(
+            config.audit_path ?? (config.db_path ? `${config.db_path}.mcp-audit.jsonl` : null),
+            { tenant_id: this.tenant_id },
+        );
     }
 
     get memory(): long_memory {
@@ -199,7 +298,10 @@ export class mcp_runtime {
             return this.legacy_memory;
         }
         if (this.space.id === 'all') throw new control_error('space_forbidden', 'an all-space runtime has no single memory');
-        return this.catalog.memory_for(this.space);
+        const retained = this.catalog.retain(this.space);
+        if (!this.pins.has(this.space.partition)) this.pins.set(this.space.partition, retained.release);
+        else retained.release();
+        return retained.memory;
     }
 
     read_scopes(requested?: string): space_descriptor[] | 'all' {
@@ -252,8 +354,10 @@ export class mcp_runtime {
             project_id: this.access.project_id,
             team_ids: this.access.team_ids,
             roles: this.access.roles,
+            ...(this.access.source_ids !== undefined ? { source_ids: this.access.source_ids } : {}),
             agent_id: this.access.agent_id,
             framework: this.access.framework,
+            ...(this.access.task_id !== undefined ? { task_id: this.access.task_id } : {}),
             read_only: this.access.read_only,
             allowed_tools: [...this.access.allowed_tools],
             cwd: this.cwd,
@@ -263,6 +367,8 @@ export class mcp_runtime {
         });
         child.projects = this.projects;
         child.owns_projects = false;
+        child.pins = this.pins;
+        child.owns_pins = false;
         return child;
     }
 
@@ -325,6 +431,11 @@ export class mcp_runtime {
             this.projects.clear();
             for (const manager of managers) await manager.close();
         }
+        if (this.owns_pins) {
+            const releases = [...this.pins.values()];
+            this.pins.clear();
+            for (const release of releases) release();
+        }
         if (this.owns_memory) await this.legacy_memory?.close();
     }
 
@@ -355,7 +466,8 @@ export class mcp_runtime {
             project_id,
             name: config.name,
             description: config.description,
-            connector_registry: this.connector_registry,
+            // Server/caller-triggered project syncs must never consume ambient process cloud tokens.
+            connector_registry: this.connector_registry ?? create_connector_registry({ allow_env_credentials: false }),
             readonly: this.access.read_only,
         });
     }

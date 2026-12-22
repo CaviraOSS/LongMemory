@@ -27,6 +27,49 @@ import {
 import type { CandidateTraceEntry, ExplainTrace } from './explain_trace.js';
 import { recall_vector, strict_recall_tokens } from './recall_text.js';
 
+const day_ms = 86_400_000;
+
+function clamp01(value: number): number {
+    return Math.min(1, Math.max(0, value));
+}
+
+function score_upper_bound(
+    node: HydroNode,
+    at: number,
+    weights: StrictScoringWeights,
+    options: {
+        has_query_vector: boolean;
+        vector_length: number | null;
+        query_term_count: number;
+        entity_count: number;
+        pressure: number;
+        has_sketch_relevance: boolean;
+    },
+): number {
+    let upper = 0;
+    const range = (weight: number, low: number, high: number): void => {
+        upper += weight >= 0 ? weight * high : weight * low;
+    };
+    const vector = node.vectors.semantic;
+    if (options.has_query_vector && vector && (options.vector_length === null || vector.length === options.vector_length)) {
+        range(weights.vector, 0, 1);
+    }
+    if (options.query_term_count === 0) range(weights.lexical, 0.5, 0.5);
+    else range(weights.lexical, 0, 1);
+    if (options.entity_count === 0) range(weights.entity, 0.5, 0.5);
+    else range(weights.entity, 0, 1);
+    const age_days = Math.max(0, (at - node.temporal.observed_at) / day_ms);
+    upper += weights.temporal * clamp01(Math.exp(-age_days / 90));
+    upper += weights.confidence * clamp01(node.state.confidence);
+    upper += weights.grounding * clamp01(node.grounding.grounding_score);
+    range(weights.provenance, 0, 1);
+    upper += weights.utility * clamp01(node.state.salience);
+    upper -= weights.contradiction * clamp01(options.pressure);
+    upper -= weights.staleness * clamp01(age_days / 365);
+    if (options.has_sketch_relevance) upper += 0.2;
+    return upper;
+}
+
 export type StrictRecallOptions = {
     weights?: StrictScoringWeights;
 };
@@ -49,16 +92,19 @@ export function strict_recall(
     const plan = plan_strict_recall(query, deps);
 
 
-    const retrieved = deps.index.active_nodes(plan.world_ids);
+    const retrieved = deps.index.iterate_active_nodes?.(plan.world_ids) ?? deps.index.active_nodes(plan.world_ids);
 
-    const query_vector = query.vector ?? deps.embed_query?.(query.text) ?? null;
+    const query_vector = query.vector !== undefined ? query.vector : deps.embed_query?.(query.text) ?? null;
     const prepared_query_vector = recall_vector(query_vector);
     const resolved_entity_terms = plan.resolved_entities.map((entity) => strict_recall_tokens(entity));
+    const limit = query.k == null ? null : Math.max(0, query.k);
 
-
-    const accepted: HydroNode[] = [];
+    let retrieved_count = 0;
+    let accepted_count = 0;
     const trace_candidates: CandidateTraceEntry[] = [];
+    const ranked_entries: Array<{ candidate: ScoredCandidate; order: number }> = [];
     for (const node of retrieved) {
+        retrieved_count++;
         const gate_ctx: GateContext = {
             now: at,
             grounding_score: node.grounding.grounding_score,
@@ -67,9 +113,7 @@ export function strict_recall(
             permission_context: query.permission_context,
         };
         const gate = can_use_in_strict_recall(node, gate_ctx);
-        if (gate.allowed) {
-            accepted.push(node);
-        } else {
+        if (!gate.allowed) {
             trace_candidates.push({
                 id: node.id,
                 accepted: false,
@@ -78,14 +122,24 @@ export function strict_recall(
                 reasons: gate.reasons,
                 included: false,
             });
+            continue;
         }
-    }
+        accepted_count++;
+        if (limit === 0) continue;
 
+        const pressure = deps.contradiction_pressure_of?.(node.id) ?? 0;
+        if (limit !== null && ranked_entries.length >= limit) {
+            const last = ranked_entries.at(-1);
+            if (last && score_upper_bound(node, at, weights, {
+                has_query_vector: query_vector !== null && query_vector !== undefined,
+                vector_length: prepared_query_vector?.values.length ?? null,
+                query_term_count: plan.intent.terms.length,
+                entity_count: resolved_entity_terms.length,
+                pressure,
+                has_sketch_relevance: deps.sketch_relevance_of !== undefined,
+            }) <= last.candidate.score) continue;
+        }
 
-    const limit = query.k == null ? null : Math.max(0, query.k);
-    const ranked_entries: Array<{ candidate: ScoredCandidate; order: number }> = [];
-    for (let node_index = 0; node_index < accepted.length; node_index++) {
-        const node = accepted[node_index];
         const base = score_candidate(
             node,
             {
@@ -93,7 +147,7 @@ export function strict_recall(
                 query_terms: plan.intent.terms,
                 query_vector: query_vector,
                 resolved_entities: plan.resolved_entities,
-                contradiction_pressure: deps.contradiction_pressure_of?.(node.id) ?? 0,
+                contradiction_pressure: pressure,
                 prepared_query_vector,
                 resolved_entity_terms,
             },
@@ -104,7 +158,7 @@ export function strict_recall(
             Math.max(0, deps.sketch_relevance_of?.(node, plan.intent.terms) ?? 0),
         );
         const score = base.score + sketch_boost;
-        if (limit === 0) continue;
+        const node_index = accepted_count - 1;
         const last = ranked_entries.at(-1);
         if (limit !== null && ranked_entries.length >= limit && last && score <= last.candidate.score) continue;
         const candidate: ScoredCandidate = {
@@ -152,9 +206,9 @@ export function strict_recall(
         intent: plan.intent,
         resolved_entities: plan.resolved_entities,
         selected_worlds: plan.world_ids,
-        retrieved: retrieved.length,
-        accepted: accepted.length,
-        rejected: retrieved.length - accepted.length,
+        retrieved: retrieved_count,
+        accepted: accepted_count,
+        rejected: retrieved_count - accepted_count,
         candidates: trace_candidates,
         context_tokens: context.tokens_used,
         budget: context.budget,

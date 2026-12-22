@@ -58,6 +58,31 @@ const default_relation_weights: Readonly<Record<string, number>> = {
 
 type Transition = { to: string; weight: number };
 
+const transition_cache = new WeakMap<readonly HydroEdge[], Map<string, Map<string, Transition[]>>>();
+
+function cached_transitions(
+    edges: readonly HydroEdge[],
+    key: string,
+    build: () => Map<string, Transition[]>,
+): Map<string, Transition[]> {
+    let entries = transition_cache.get(edges);
+    if (!entries) {
+        entries = new Map();
+        transition_cache.set(edges, entries);
+    }
+    const cached = entries.get(key);
+    if (cached) return cached;
+    const built = build();
+    entries.set(key, built);
+    return built;
+}
+
+function relation_weights_key(weights: Readonly<Record<string, number>>): string {
+    return Object.entries(weights)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([type, weight]) => `${type}:${weight}`)
+        .join('|');
+}
 
 function build_transitions(
     edges: readonly HydroEdge[],
@@ -180,7 +205,12 @@ export function spread_activation(
     const min_activation = options.min_activation ?? default_min_activation;
     const bidirectional = options.bidirectional ?? true;
 
-    const transitions = build_transitions(edges, bidirectional, { ...default_relation_weights, ...options.relation_weights });
+    const relation_weights = { ...default_relation_weights, ...options.relation_weights };
+    const transitions = cached_transitions(
+        edges,
+        `spread:${bidirectional ? 1 : 0}:${relation_weights_key(relation_weights)}`,
+        () => build_transitions(edges, bidirectional, relation_weights),
+    );
     const seed_ids = [...seeds.keys()];
     const { allowed, frontier_by_hop: frontier_by_hop } = bounded_neighbourhood(seed_ids, transitions, max_hops);
 
@@ -235,7 +265,11 @@ export function legacy_spread_activation(
     const max_hops = Math.max(0, options.max_hops ?? default_max_hops);
     const min_activation = options.min_activation ?? default_min_activation;
     const bidirectional = options.bidirectional ?? true;
-    const transitions = build_legacy_transitions(edges, bidirectional);
+    const transitions = cached_transitions(
+        edges,
+        `legacy:${bidirectional ? 1 : 0}`,
+        () => build_legacy_transitions(edges, bidirectional),
+    );
     const seed_ids = [...seeds.keys()];
     const { allowed, frontier_by_hop } = bounded_neighbourhood(seed_ids, transitions, max_hops);
     const seed_of = (id: string) => seeds.get(id) ?? 0;

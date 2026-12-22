@@ -28,6 +28,7 @@ const event_world: Record<project_event['kind'], project_world_kind> = {
     code_fact: 'repositories', manual_fact: 'documents',
     skill: 'skills',
     session_turn: 'agent_sessions',
+    session_summary: 'agent_sessions',
     asset: 'assets',
 };
 
@@ -105,7 +106,7 @@ const event_plan = (project: ProjectWorld, state: project_state, event: project_
             next_actions: event.next_actions ?? [],
             citation: { source_type: event.source_type ?? 'project_fact', external_id: event.external_id ?? event_id, url: event.url ?? null, repo: event.repo ?? null, branch: event.branch ?? null, commit: event.commit ?? null, file_path: event.file_path ?? null, line_start: event.line_start ?? null, line_end: event.line_end ?? null, checksum },
         },
-        conflict_behavior: event.kind === 'session_turn' || (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
+        conflict_behavior: event.kind === 'session_turn' || event.kind === 'session_summary' || (event.replace_current ?? replace_by_default.has(event.kind)) ? 'none' : 'contradict',
         vector,
     };
     const current = state.current_by_topic.get(`${event.kind}:${topic}`);
@@ -279,6 +280,9 @@ export type project_source_import =
 export async function import_project_source(memory: long_memory, project: ProjectWorld, link: project_source_link, options: connector_sync_options = {}): Promise<project_source_import> {
     const node_ids: string[] = [];
     const store = {
+        explain: (id: string) => memory.explain(id),
+        getConnectorCursor: (key: string) => memory.getConnectorCursor?.(key) ?? Promise.resolve(null),
+        setConnectorCursor: (key: string, cursor: import('../connectors/sync_cursor.js').SyncCursor) => memory.setConnectorCursor?.(key, cursor) ?? Promise.resolve(),
         applyImportPlan: async (plan: HydrographImportPlan) => {
             const applied = await memory.applyImportPlan(plan);
             node_ids.push(...applied.node_ids);
@@ -288,6 +292,8 @@ export async function import_project_source(memory: long_memory, project: Projec
     try {
         const report = await sync_connector(link.connector, store, {
             ...options,
+            sync_owner: memory,
+            cursor_key: `project:${project.project_id}:${link.connector.cursor_key ?? link.connector_id}`,
             default_permission: project_permission(project.project_id),
             transform_plan: (plan) => scope_connector_plan(project, link, plan),
         });

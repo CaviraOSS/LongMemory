@@ -79,7 +79,7 @@ const control_fixture = async (overrides: Partial<server_config> = {}) => {
     const server = createServer(app.handler);
     const base = await listen(server);
     return {
-        app, server, base, tokens,
+        app, server, base, tokens, control_path,
         close: async () => {
             await new Promise<void>((resolve) => server.close(() => resolve()));
             await app.close();
@@ -87,6 +87,58 @@ const control_fixture = async (overrides: Partial<server_config> = {}) => {
         },
     };
 };
+
+test('space quota controls require a personal owner or team admin', async () => {
+    const f = await control_fixture();
+    try {
+        const set = (space: string, token: string, body: unknown) => call(f.base, `/v1/space/quota?space=${encodeURIComponent(space)}`, {
+            method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body),
+        });
+        assert.equal((await set('team:core', f.tokens.alice, { memories: 1, embeddings: null })).status, 403);
+        assert.equal((await set('personal', f.tokens.alice, { memories: 1, embeddings: null })).status, 200);
+        assert.equal((await post(f.base, '/v1/ingest', { text: 'first', space: 'personal' }, f.tokens.alice)).status, 201);
+        const rejected = await post(f.base, '/v1/ingest', { text: 'second', space: 'personal' }, f.tokens.alice);
+        assert.equal(rejected.status, 429);
+        assert.equal(rejected.body.error.code, 'quota_exceeded');
+        const own = await get(f.base, '/v1/space/quota?space=personal', f.tokens.alice);
+        assert.equal(own.body.data.used_memories, 1);
+        const db = new control_db(f.control_path);
+        db.add_member('core', 'alice', 'admin');
+        db.close();
+        assert.equal((await set('team:core', f.tokens.alice, { memories: 2, embeddings: null })).status, 200);
+        assert.equal((await get(f.base, '/v1/space/quota?space=team:core', f.tokens.bob)).status, 403);
+    } finally { await f.close(); }
+});
+
+test('space audit export enforces membership, administration and node permissions', async () => {
+    const f = await control_fixture();
+    try {
+        const db = new control_db(f.control_path);
+        db.add_member('core', 'bob', 'admin');
+        db.close();
+        const hidden = await post(f.base, '/v1/ingest', { id: 'alice-secret-id', text: 'alice restricted details', space: 'team:core', contract: { source_permission: { scope: 'user_only', user_ids: ['alice'], team_ids: [], project_ids: [], source_id: null } } }, f.tokens.alice);
+        assert.equal(hidden.status, 201);
+        const visible = await post(f.base, '/v1/ingest', { id: 'shared-id', text: 'shared details', space: 'team:core' }, f.tokens.alice);
+        assert.equal(visible.status, 201);
+        const denied = await get(f.base, '/v1/space/export?space=team%3Acore', f.tokens.alice);
+        assert.equal(denied.status, 403);
+        const exported = await get(f.base, '/v1/space/export?space=team%3Acore', f.tokens.bob);
+        assert.equal(exported.status, 200);
+        assert.ok(JSON.stringify(exported.body).includes('shared-id'));
+        assert.ok(exported.body.data.audit.some((entry: any) => entry.affected_node_ids.includes('shared-id')));
+        assert.ok(!JSON.stringify(exported.body).includes('alice-secret-id'));
+        assert.ok(!JSON.stringify(exported.body).includes('alice restricted details'));
+        const personal = await get(f.base, '/v1/space/export?space=personal', f.tokens.bob);
+        assert.equal(personal.status, 200);
+        assert.ok(!JSON.stringify(personal.body).includes('shared-id'));
+        const first = await get(f.base, '/v1/space/export?space=team%3Acore&limit=1', f.tokens.bob);
+        assert.ok(!JSON.stringify(first.body).includes('alice-secret-id'));
+        assert.equal(first.body.data.next_node_after !== null, true);
+        const next = await get(f.base, `/v1/space/export?space=team%3Acore&limit=1&node_after=${first.body.data.next_node_after}&audit_done=1`, f.tokens.bob);
+        assert.ok(JSON.stringify(next.body).includes('shared-id'));
+        assert.deepEqual(next.body.data.audit, []);
+    } finally { await f.close(); }
+});
 
 const call = async (base: string, path: string, options: RequestInit = {}) => {
     const response = await fetch(`${base}${path}`, options);
@@ -231,7 +283,7 @@ test('timeline pages filter before slicing and preserve the unpaginated response
                 text: `Timeline pagination example ${index}`,
                 at: 1_767_225_600_000 + index,
                 space,
-                metadata: { project_id },
+                project_id,
             }, f.tokens.alice);
             assert.equal(stored.status, 201);
         }
@@ -431,13 +483,16 @@ test('explain enforces source permissions in shared spaces', async () => {
 test('control mode rejects caller-supplied project and source grants in recall and timeline', async () => {
     const f = await control_fixture();
     try {
-        for (const permission of [{ scope: 'project', project_ids: ['victimproj'], source_id: null }, { scope: 'source', project_ids: [], source_id: 'victimsrc' }]) {
+        for (const permission of [{ scope: 'project', project_ids: ['victimproj'], source_id: null }, { scope: 'source_restricted', project_ids: [], source_id: 'victimsrc' }]) {
             const saved = await post(f.base, '/v1/ingest', { text: `restrictedmarker ${permission.scope}`, space: 'team:core', contract: { source_permission: { ...permission, user_ids: [], team_ids: [] } } }, f.tokens.alice);
             assert.equal(saved.status, 201);
         }
+        const malformed = await post(f.base, '/v1/ingest', { text: 'malformed scope', space: 'team:core', contract: { source_permission: { scope: 'source', project_ids: [], source_id: 'victimsrc' } } }, f.tokens.alice);
+        assert.equal(malformed.status, 400);
+        assert.equal(malformed.body.error.code, 'validation_error');
         const recall = await post(f.base, '/v1/recall', { text: 'restrictedmarker', mode: 'historical', space: 'team:core', permission_context: { project_ids: ['victimproj'], source_ids: ['victimsrc'] } }, f.tokens.bob);
         assert.equal(recall.status, 200);
-        assert.equal(JSON.stringify(recall.body).includes('restrictedmarker project') || JSON.stringify(recall.body).includes('restrictedmarker source'), false);
+        assert.equal(JSON.stringify(recall.body).includes('restrictedmarker project') || JSON.stringify(recall.body).includes('restrictedmarker source_restricted'), false);
         const timeline = await get(f.base, '/v1/timeline?space=team:core&permission_project_ids=victimproj&permission_source_ids=victimsrc', f.tokens.bob);
         assert.equal(timeline.status, 200);
         assert.equal(JSON.stringify(timeline.body).includes('restrictedmarker'), false);

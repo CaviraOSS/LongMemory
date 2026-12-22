@@ -18,7 +18,12 @@ import type { RequestListener } from 'node:http';
 import { create_longmemory_mcp, type mcp_server_config } from '../mcp_server.js';
 import { mcp_runtime } from '../runtime.js';
 
-export type mcp_http_options = mcp_server_config & { endpoint?: string };
+export type mcp_http_options = mcp_server_config & {
+    endpoint?: string;
+    allowed_hosts?: string[];
+    allowed_origins?: string[];
+    enable_dns_rebinding_protection?: boolean;
+};
 export type mcp_http_handler = { handler: RequestListener; runtime: mcp_runtime; endpoint: string; close(): Promise<void> };
 
 const protocol_error = (response: Parameters<RequestListener>[1], status: number, message: string) => {
@@ -35,12 +40,18 @@ export function create_mcp_http_handler(options: mcp_http_options = {}): mcp_htt
         const path = new URL(request.url ?? '/', 'http://longmemory.local').pathname;
         if (path !== endpoint) return protocol_error(response, 404, 'MCP endpoint not found');
         const mcp = create_longmemory_mcp({ runtime });
-        const transport = new streamable_http_server_transport({ sessionIdGenerator: undefined });
+        const transport = new streamable_http_server_transport({
+            sessionIdGenerator: undefined,
+            enableDnsRebindingProtection: options.enable_dns_rebinding_protection ?? false,
+            ...(options.allowed_hosts ? { allowedHosts: options.allowed_hosts } : {}),
+            ...(options.allowed_origins ? { allowedOrigins: options.allowed_origins } : {}),
+        });
         try {
             await mcp.server.connect(transport);
             await transport.handleRequest(request, response);
         } catch (error) {
-            protocol_error(response, 500, error instanceof Error ? error.message : 'Internal MCP error');
+            console.error('[longmemory] MCP request failed', error);
+            protocol_error(response, 500, 'Internal MCP error');
         } finally {
             await mcp.server.close();
         }

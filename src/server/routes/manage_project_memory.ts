@@ -19,7 +19,7 @@ export const manage_project_memory_route: route_handler = async ({ body, runtime
         if (action === 'archive') await manager.archiveMemory(project_id, id);
         else await manager.dismissConflict(project_id, id);
     } catch (error) {
-        if (error instanceof Error && error.message.includes('not found:')) throw new api_error(404, 'not_found', error.message);
+        if (error instanceof Error && /^(?:memory|conflict) not found:/.test(error.message)) throw new api_error(404, 'not_found', error.message);
         throw error;
     }
     return { status: 200, data: { ok: true, project_id, space: space.id, action } };

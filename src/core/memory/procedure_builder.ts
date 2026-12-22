@@ -19,7 +19,11 @@ import type { HydroNode } from '../types/hydro_node.js';
 import { default_node_state } from '../types/node_state.js';
 import type { Provenance } from '../types/provenance.js';
 import { create_hydro_node } from './durable_graph.js';
-import type { ConsolidationPattern } from './pattern_detector.js';
+import {
+    derived_memory_id,
+    newest_observed_node,
+    type ConsolidationPattern,
+} from './pattern_detector.js';
 
 export type ProcedureBuildContext = {
     now: number;
@@ -29,7 +33,7 @@ export type ProcedureBuildContext = {
 };
 
 function newest_source(sources: readonly HydroNode[]): HydroNode {
-    return [...sources].sort((left, right) => right.temporal.observed_at - left.temporal.observed_at)[0];
+    return newest_observed_node(sources);
 }
 
 export function build_procedure_memory(
@@ -40,11 +44,12 @@ export function build_procedure_memory(
     const newest = newest_source(pattern.sources);
     const statement = `Procedure learned from repeated outcomes: ${pattern.statement}`;
     return create_hydro_node({
+        id: derived_memory_id(pattern),
         content: { raw: statement, canonical: statement.toLowerCase(), summary: statement },
         facets: { ...empty_facets(), procedural: { value: statement, weight: 1 } },
         world: newest.world,
         temporal: {
-            valid_from: ctx.now,
+            valid_from: newest.temporal.valid_from,
             valid_to: null,
             observed_at: newest.temporal.observed_at,
             recorded_at: ctx.now,

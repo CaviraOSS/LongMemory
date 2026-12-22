@@ -34,12 +34,18 @@ export function register_manage_skill_tool(server: mcp_server_sdk, runtime: mcp_
         assert_write_allowed(child.access, 'longmemory_manage_skill');
         const project_id = child.resolve_project_id(resolve_project(child.access, input.project_id));
         const manager = await child.project(project_id, { create: true });
+        const access = {
+            user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles],
+            ...(child.access.agent_id ? { agent_id: child.access.agent_id } : {}),
+            ...(child.access.framework ? { framework: child.access.framework } : {}),
+            ...(child.access.task_id ? { task_id: child.access.task_id } : {}),
+        };
         if (input.action === 'bind') {
-            const skill = await manager.bindSkill(project_id, required(input.skill_id, 'skill_id'), input.agent_ids ?? []);
+            const skill = await manager.bindSkill(project_id, required(input.skill_id, 'skill_id'), input.agent_ids ?? [], Date.now(), access);
             return { project_id, action: input.action, skill, space: space.id, space_label: space.label };
         }
         if (input.action === 'archive') {
-            const skill = await manager.archiveSkill(project_id, required(input.skill_id, 'skill_id'));
+            const skill = await manager.archiveSkill(project_id, required(input.skill_id, 'skill_id'), Date.now(), access);
             return { project_id, action: input.action, skill, space: space.id, space_label: space.label };
         }
         if (!input.triggers?.length) throw new Error('triggers are required when creating a skill');
@@ -49,7 +55,7 @@ export function register_manage_skill_tool(server: mcp_server_sdk, runtime: mcp_
             triggers: input.triggers, instructions: input.instructions, validation: input.validation, resources: input.resources,
             agent_ids: input.agent_ids, visibility: input.visibility, owner: child.access.user_id,
             source_type: 'mcp_skill', source_id: child.access.user_id,
-        });
+        }, access);
         return { project_id, action: input.action, skill, space: space.id, space_label: space.label };
     }));
 }

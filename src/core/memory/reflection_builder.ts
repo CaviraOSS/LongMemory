@@ -19,7 +19,12 @@ import type { HydroNode } from '../types/hydro_node.js';
 import { default_node_state } from '../types/node_state.js';
 import type { Provenance } from '../types/provenance.js';
 import { create_hydro_node } from './durable_graph.js';
-import type { ConsolidationPattern } from './pattern_detector.js';
+import {
+    derived_memory_id,
+    newest_observed_node,
+    ordered_sources,
+    type ConsolidationPattern,
+} from './pattern_detector.js';
 
 export type ReflectionBuildContext = {
     now: number;
@@ -33,17 +38,18 @@ export function build_reflection_memory(
     ctx: ReflectionBuildContext,
 ): HydroNode {
     if (pattern.kind !== 'reflection') throw new Error('buildReflectionMemory requires a reflection pattern');
-    const newest = [...pattern.sources].sort(
-        (left, right) => right.temporal.observed_at - left.temporal.observed_at,
-    )[0];
-    const claims = pattern.sources.map((node) => `"${node.content.summary}"`).join(' conflicts with ');
+    const newest = newest_observed_node(pattern.sources);
+    const claims = ordered_sources(pattern.sources)
+        .map((node) => `"${node.content.summary}"`)
+        .join(' conflicts with ');
     const statement = `Reflection: ${claims}. Preserve both as historical context; do not treat either as settled truth.`;
     return create_hydro_node({
+        id: derived_memory_id(pattern),
         content: { raw: statement, canonical: statement.toLowerCase(), summary: statement },
         facets: { ...empty_facets(), reflective: { value: statement, weight: 1 } },
         world: newest.world,
         temporal: {
-            valid_from: ctx.now,
+            valid_from: newest.temporal.valid_from,
             valid_to: null,
             observed_at: newest.temporal.observed_at,
             recorded_at: ctx.now,

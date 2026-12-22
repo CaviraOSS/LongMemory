@@ -14,24 +14,26 @@
 
 
 import { NextRequest, NextResponse } from 'next/server'
-import { proxy_target_allowed, safe_proxy_segments } from '../../../../lib/proxy_path.mjs'
+import {
+    authorization_bearer, compatibility_allowed, dashboard_ingest_body, proxy_target_allowed,
+    safe_proxy_segments, safe_request_segments,
+} from '../../../../lib/proxy_path.mjs'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 const backend = (process.env.LONGMEMORY_API_URL || 'http://127.0.0.1:7331').replace(/\/+$/, '')
-const apiKey = process.env.LONGMEMORY_API_KEY || process.env.OM_API_KEY || ''
 
 type json = Record<string, any>
 
-const headers = (content = true) => ({
+const headers = (authorization: string, content = true) => ({
     ...(content ? { 'content-type': 'application/json' } : {}),
-    ...(apiKey ? { 'x-api-key': apiKey } : {}),
+    authorization: `Bearer ${authorization}`,
 })
 
-async function call(path: string, init: RequestInit = {}): Promise<any> {
+async function call(path: string, authorization: string, init: RequestInit = {}): Promise<any> {
     const response = await fetch(`${backend}${path}`, {
         ...init,
-        headers: { ...headers(init.body !== undefined), ...(init.headers ?? {}) },
+        headers: { ...headers(authorization, init.body !== undefined), ...(init.headers ?? {}) },
         cache: 'no-store',
     })
     const payload = await response.json().catch(() => null)
@@ -49,7 +51,7 @@ const legacyMemory = (node: json, score?: number) => ({
     content: node.content?.raw ?? '',
     summary: node.content?.summary ?? '',
     primary_sector: primaryFacet(node),
-    tags: Array.isArray(node.content?.tags) ? node.content.tags : [],
+    tags: Array.isArray(node.metadata?.tags) ? node.metadata.tags : [],
     metadata: node.metadata ?? {},
     created_at: node.temporal?.observed_at ?? node.temporal?.recorded_at ?? Date.now(),
     updated_at: node.temporal?.recorded_at ?? Date.now(),
@@ -63,9 +65,9 @@ const legacyMemory = (node: json, score?: number) => ({
     score: score ?? null,
 })
 
-async function historical(projectId?: string | null, params = new URLSearchParams()) {
+async function historical(projectId: string | null | undefined, params = new URLSearchParams(), authorization: string) {
     if (projectId) params.set('project_id', projectId)
-    return call(`/v1/timeline?${params}`)
+    return call(`/v1/timeline?${params}`, authorization)
 }
 
 function visibleEntries(recalled: json, projectId?: string | null): json[] {
@@ -89,22 +91,22 @@ const sectorTimeline = (entries: json[]) => {
     return [...groups.values()].sort((left, right) => left.sort_key.localeCompare(right.sort_key))
 }
 
-async function compatibility(req: NextRequest, path: string): Promise<Response | null> {
+async function compatibility(req: NextRequest, path: string, authorization: string): Promise<Response | null> {
     const projectId = req.nextUrl.searchParams.get('project_id')
 
     if (req.method === 'GET' && path === 'dashboard/projects') {
-        const worlds = await call('/v1/worlds?limit=10000')
+        const worlds = await call('/v1/worlds?limit=10000', authorization)
         const projects = worlds.filter((world: json) => world.metadata?.hierarchy === 'project').map((world: json) => ({ id: world.metadata.project_id, name: world.name, description: world.metadata.description ?? '', root_world_id: world.id }))
         return NextResponse.json({ projects })
     }
 
     if (req.method === 'GET' && path === 'dashboard/health') {
-        const health = await call('/health')
+        const health = await call('/health', authorization)
         return NextResponse.json({ ...health, memory: {}, uptime: { seconds: 0, hours: 0, days: 0 } })
     }
 
     if (req.method === 'GET' && path === 'dashboard/stats') {
-        const [stats, recalled] = await Promise.all([call('/v1/stats'), historical(projectId, new URLSearchParams({ view: 'summary' }))])
+        const [stats, recalled] = await Promise.all([call('/v1/stats', authorization), historical(projectId, new URLSearchParams({ view: 'summary' }), authorization)])
         let summary = recalled.summary
         if (!summary) {
             const memories = visibleEntries(recalled, projectId).map((entry) => legacyMemory(entry.node))
@@ -122,13 +124,13 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
         if (!Number.isSafeInteger(limit) || limit < 0) {
             return NextResponse.json({ error: 'validation_error', message: 'limit must be a non-negative safe integer' }, { status: 400 })
         }
-        const recalled = await historical(projectId, new URLSearchParams({ limit: String(limit), order: 'reverse' }))
+        const recalled = await historical(projectId, new URLSearchParams({ limit: String(limit), order: 'reverse' }), authorization)
         const entries = recalled.page ? visibleEntries(recalled) : visibleEntries(recalled, projectId).reverse().slice(0, limit)
         return NextResponse.json({ activities: entries.map((entry) => ({ id: entry.node.id, timestamp: entry.node.temporal.recorded_at, type: entry.node.metadata?.project_event_kind ?? 'memory', content: entry.node.content?.raw ?? entry.node.content?.summary ?? '', sector: primaryFacet(entry.node), salience: entry.node.state.salience, memory_id: entry.node.id })) })
     }
 
     if (req.method === 'GET' && path === 'dashboard/sectors/timeline') {
-        const recalled = await historical(projectId, new URLSearchParams({ view: 'summary' }))
+        const recalled = await historical(projectId, new URLSearchParams({ view: 'summary' }), authorization)
         return NextResponse.json({ timeline: recalled.summary?.sectors ?? sectorTimeline(visibleEntries(recalled, projectId)) })
     }
 
@@ -137,7 +139,7 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
         if (!Number.isSafeInteger(limit) || limit < 0) {
             return NextResponse.json({ error: 'validation_error', message: 'limit must be a non-negative safe integer' }, { status: 400 })
         }
-        const recalled = await historical(projectId, new URLSearchParams({ limit: String(limit), order: 'salience' }))
+        const recalled = await historical(projectId, new URLSearchParams({ limit: String(limit), order: 'salience' }), authorization)
         const items = visibleEntries(recalled, recalled.page ? undefined : projectId).map((entry) => legacyMemory(entry.node))
         return NextResponse.json({ items: recalled.page ? items : items.sort((left, right) => right.salience - left.salience).slice(0, limit) })
     }
@@ -155,7 +157,7 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
         }
         const params = new URLSearchParams({ limit: String(limit), offset: String(offset) })
         if (sector && sector !== 'all') params.set('sector', sector)
-        const recalled = await historical(projectId, params)
+        const recalled = await historical(projectId, params, authorization)
         const entries: json[] = recalled.timeline?.entries ?? []
         if (recalled.page) {
             return NextResponse.json({ items: entries.map((entry) => legacyMemory(entry.node)), total: recalled.page.total })
@@ -170,7 +172,7 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
     if (req.method === 'POST' && path === 'memory/query') {
         const input = await req.json()
         const mode = input.mode ?? 'strict'
-        const recalled = await call('/v1/recall', { method: 'POST', body: JSON.stringify({ text: input.query ?? input.text ?? '', mode, k: input.k ?? 20, token_budget: input.token_budget ?? 4096 }) })
+        const recalled = await call('/v1/recall', authorization, { method: 'POST', body: JSON.stringify({ text: input.query ?? input.text ?? '', mode, k: input.k ?? 20, token_budget: input.token_budget ?? 4096, include_records: true }) })
         const values = recalled.items ?? recalled.timeline?.entries ?? []
         const requestedProject = input.filters?.project_id ?? projectId
         const requestedSector = input.filters?.sector
@@ -181,9 +183,9 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
 
     if (req.method === 'POST' && path === 'memory/add') {
         const input = await req.json()
-        const text = input.content ?? input.text
-        if (!text) return NextResponse.json({ error: 'validation_error', message: 'content is required' }, { status: 400 })
-        const ingested = await call('/v1/ingest', { method: 'POST', body: JSON.stringify({ user_id: input.user_id ?? 'dashboard', text, tags: input.tags ?? [], facet_hint: input.metadata?.primary_sector, metadata: { ...(input.metadata ?? {}), project_id: input.project_id === 'system_global' ? undefined : input.project_id ?? projectId, source_type: 'dashboard' } }) })
+        const body = dashboard_ingest_body(input, projectId)
+        if (!body.text) return NextResponse.json({ error: 'validation_error', message: 'content is required' }, { status: 400 })
+        const ingested = await call('/v1/ingest', authorization, { method: 'POST', body: JSON.stringify(body) })
         return NextResponse.json({ id: ingested.node.id, memory: legacyMemory(ingested.node) }, { status: 201 })
     }
 
@@ -193,7 +195,7 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
 
     const memoryMatch = path.match(/^memory\/([^/]+)$/)
     if (memoryMatch && req.method === 'GET') {
-        const explanation = await call(`/v1/explain/${encodeURIComponent(memoryMatch[1])}`)
+        const explanation = await call(`/v1/explain/${encodeURIComponent(memoryMatch[1])}`, authorization)
         return NextResponse.json({ ...legacyMemory(explanation.node), explanation })
     }
     if (memoryMatch && ['PATCH', 'DELETE'].includes(req.method)) {
@@ -202,34 +204,49 @@ async function compatibility(req: NextRequest, path: string): Promise<Response |
 
     if (req.method === 'GET' && path === 'api/temporal/timeline') {
         const params = new URLSearchParams(req.nextUrl.searchParams)
-        const timeline = await call(`/v1/timeline?${params}`)
+        const timeline = await call(`/v1/timeline?${params}`, authorization)
         return NextResponse.json(timeline)
     }
 
-    if (req.method === 'GET' && path === 'health') return NextResponse.json(await call('/health'))
+    if (req.method === 'GET' && path === 'health') return NextResponse.json(await call('/health', authorization))
     return null
 }
 
-// Raw passthrough is for the backend's own `/v1/*` and `/health` surface only.
-// `/mcp` is never proxied here: it is a privileged, stateful transport and this
-// route has no caller auth of its own, so reaching it would hand the injected
-// server API key to anyone who can load the dashboard.
+// Raw passthrough is for the backend's own `/v1/*` and `/health` surface only. `/mcp` is never
+// proxied here, and every request must present the caller's own bearer token; this route never
+// attaches a server-side API key.
 function forbidden(path: string) {
     return NextResponse.json({ error: 'forbidden', message: `Path "${path}" is not exposed through the dashboard proxy` }, { status: 403 })
 }
 
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) {
     const { path: parts = [] } = await ctx.params
-    const path = parts.join('/')
+    const authorization = authorization_bearer(req.headers.get('authorization'))
+    if (!authorization) {
+        return NextResponse.json({ error: 'unauthorized', message: 'A Bearer token is required' }, {
+            status: 401, headers: { 'www-authenticate': 'Bearer' },
+        })
+    }
+    const request_segments = safe_request_segments(parts)
+    if (!request_segments) return forbidden(parts.join('/'))
+    const path = request_segments.join('/')
+    // Validate the raw proxy target before considering any compatibility rewrite.
+    const segments = safe_proxy_segments(parts)
+    let target: URL | null = null
+    if (segments) {
+        const candidate = new URL(`${backend}/${segments.map(encodeURIComponent).join('/')}`)
+        if (!proxy_target_allowed(candidate)) return forbidden(path)
+        target = candidate
+    }
     try {
-        const adapted = await compatibility(req, path)
-        if (adapted) return adapted
-        const segments = safe_proxy_segments(parts)
-        if (!segments) return forbidden(path)
-        const target = new URL(`${backend}/${segments.map(encodeURIComponent).join('/')}`)
-        if (!proxy_target_allowed(target)) return forbidden(path)
-        req.nextUrl.searchParams.forEach((value, key) => target.searchParams.append(key, value))
-        const init: RequestInit = { method: req.method, headers: headers(!['GET', 'HEAD'].includes(req.method)), cache: 'no-store' }
+        if (compatibility_allowed(req.method, path)) {
+            const adapted = await compatibility(req, path, authorization)
+            if (adapted) return adapted
+            return forbidden(path)
+        }
+        if (!target) return forbidden(path)
+        req.nextUrl.searchParams.forEach((value, key) => target!.searchParams.append(key, value))
+        const init: RequestInit = { method: req.method, headers: headers(authorization, !['GET', 'HEAD'].includes(req.method)), cache: 'no-store' }
         if (!['GET', 'HEAD'].includes(req.method)) init.body = await req.arrayBuffer()
         const response = await fetch(target, init)
         return new Response(response.body, { status: response.status, headers: { 'content-type': response.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' } })

@@ -26,6 +26,7 @@ export type server_config = {
     mcp_http: boolean;
     mcp_project_id?: string;
     max_payload_size: number;
+    source_ids?: string[];
     rate_limit: rate_limit_config;
     log_auth: boolean;
     telemetry: boolean;
@@ -95,6 +96,7 @@ export function load_server_config(env: NodeJS.ProcessEnv = process.env): server
         mcp_http: bool(env, 'LONGMEMORY_MCP_HTTP', false),
         mcp_project_id: first(env, 'LONGMEMORY_PROJECT_ID'),
         max_payload_size: num_alias(env, ['LONGMEMORY_MAX_PAYLOAD_SIZE', 'OM_MAX_PAYLOAD_SIZE'], 1_048_576, 1_024, 1_073_741_824),
+        ...(first(env, 'LONGMEMORY_SOURCE_IDS') ? { source_ids: first(env, 'LONGMEMORY_SOURCE_IDS')!.split(',').map((value) => value.trim()).filter(Boolean) } : {}),
         rate_limit: {
             enabled: bool_alias(env, ['LONGMEMORY_RATE_LIMIT_ENABLED', 'OM_RATE_LIMIT_ENABLED'], false),
             window_ms: num_alias(env, ['LONGMEMORY_RATE_LIMIT_WINDOW_MS', 'OM_RATE_LIMIT_WINDOW_MS'], 60_000, 1_000, 86_400_000),

@@ -7,6 +7,7 @@ const transport = (rate_headers: Record<string, string>) => new github_transport
     repo: 'widgets',
     token: 'x',
     requests_per_second: 1_000,
+    outbound: { resolve_hostname: async () => [{ address: '140.82.112.5', family: 4 }] },
     fetch: async (url) => {
         const path = new URL(String(url)).pathname;
         if (path === '/repos/acme/widgets') return Response.json({ default_branch: 'main' }, { headers: rate_headers });

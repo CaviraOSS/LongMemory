@@ -14,6 +14,7 @@
 
 
 import type { source_adapter, source_capability, source_context, source_credentials, source_document, source_page, source_query } from './types.js';
+import { guarded_fetch, type outbound_request_options } from './outbound_guard.js';
 
 export class connector_transport_error extends Error {
     constructor(readonly code: string, message: string, readonly source_id: string, readonly status: number | null = null, readonly retryable = false) {
@@ -27,6 +28,8 @@ export type connector_transport_options = {
     retry_base_ms?: number;
     timeout_ms?: number;
     fetch?: typeof fetch;
+    outbound?: outbound_request_options;
+    allow_env_credentials?: boolean;
 };
 
 export abstract class connector_transport implements source_adapter {
@@ -39,21 +42,30 @@ export abstract class connector_transport implements source_adapter {
     protected readonly max_retries: number;
     protected readonly retry_base_ms: number;
     protected readonly timeout_ms: number;
+    protected readonly outbound: outbound_request_options;
+    protected readonly allow_env_credentials: boolean;
     private readonly interval_ms: number;
     private next_request_at = 0;
 
     constructor(options: connector_transport_options = {}) {
-        this.fetcher = options.fetch ?? fetch;
+        this.fetcher = options.fetch ?? options.outbound?.fetch ?? fetch;
+        this.outbound = { ...options.outbound, fetch: this.fetcher };
+        this.allow_env_credentials = options.allow_env_credentials !== false;
         this.max_retries = options.max_retries ?? 3;
         this.retry_base_ms = options.retry_base_ms ?? 250;
         this.timeout_ms = options.timeout_ms ?? 30_000;
         this.interval_ms = 1_000 / Math.max(0.1, options.requests_per_second ?? 10);
     }
 
+    protected outbound_options(): outbound_request_options {
+        return this.outbound;
+    }
+
     async connect(credentials: source_credentials = {}, context: source_context = {}): Promise<void> {
         context.signal?.throwIfAborted();
         this.credentials = { ...credentials };
         await this.on_connect(context);
+        context.signal?.throwIfAborted();
         this.connected = true;
     }
 
@@ -80,9 +92,19 @@ export abstract class connector_transport implements source_adapter {
 
     protected async request(url: string | URL, init: RequestInit = {}, context: source_context = {}): Promise<Response> {
         await this.throttle(context.signal);
+        context.signal?.throwIfAborted();
         const timeout = AbortSignal.timeout(this.timeout_ms);
         const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
-        const response = await this.fetcher(url, { ...init, signal });
+        let response: Response;
+        try {
+            response = await guarded_fetch(url, { ...init, signal }, this.outbound);
+        } catch (error) {
+            if (context.signal?.aborted) throw context.signal.reason ?? error;
+            if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+                throw new connector_transport_error('timeout', `request timed out after ${this.timeout_ms}ms`, this.id, null, true);
+            }
+            throw error;
+        }
         if (response.ok || response.status === 304) return response;
         const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         const detail = (await response.text()).slice(0, 1_000);
@@ -90,7 +112,9 @@ export abstract class connector_transport implements source_adapter {
     }
 
     protected credential(name: string, env_names: readonly string[] = []): string | undefined {
-        return this.credentials[name] ?? env_names.map((key) => process.env[key]).find((value) => value !== undefined);
+        if (this.credentials[name] !== undefined) return this.credentials[name];
+        if (!this.allow_env_credentials) return undefined;
+        return env_names.map((key) => process.env[key]).find((value) => value !== undefined);
     }
 
     private async ensure_connected(context: source_context): Promise<void> {
@@ -104,11 +128,10 @@ export abstract class connector_transport implements source_adapter {
         this.next_request_at = Math.max(now, this.next_request_at) + this.interval_ms;
         if (!delay) return;
         await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(resolve, delay);
-            signal?.addEventListener('abort', () => {
-                clearTimeout(timer);
-                reject(signal.reason);
-            }, { once: true });
+            const timer = setTimeout(() => { cleanup(); resolve(); }, delay);
+            const on_abort = () => { cleanup(); reject(signal?.reason); };
+            const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', on_abort); };
+            signal?.addEventListener('abort', on_abort, { once: true });
         });
     }
 
@@ -119,13 +142,27 @@ export abstract class connector_transport implements source_adapter {
             try {
                 return await operation();
             } catch (error) {
+                if (context.signal?.aborted) throw context.signal.reason ?? error;
+                if (error instanceof Error && error.name === 'AbortError') throw error;
                 last = error;
                 const retryable = error instanceof connector_transport_error && error.retryable;
                 if (!retryable || attempt === this.max_retries) throw error;
                 const delay = this.retry_base_ms * 2 ** attempt + Math.floor(Math.random() * 50);
-                await new Promise((resolve) => setTimeout(resolve, delay));
+                await this.sleep(delay, context.signal);
             }
         }
+        context.signal?.throwIfAborted();
         throw last;
+    }
+
+    private async sleep(delay: number, signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
+        if (!delay) return;
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => { cleanup(); resolve(); }, delay);
+            const on_abort = () => { cleanup(); reject(signal?.reason); };
+            const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', on_abort); };
+            signal?.addEventListener('abort', on_abort, { once: true });
+        });
     }
 }

@@ -24,7 +24,10 @@ import type { Provenance, SourceTraceEntry } from '../types/provenance.js';
 import { create_derived_from_edge } from './reconsolidation.js';
 import { create_hydro_node } from './durable_graph.js';
 import {
+    derived_memory_id,
     detect_consolidation_patterns,
+    newest_observed_node,
+    ordered_sources,
     type ConsolidationPattern,
     type PatternDetectionContext,
 } from './pattern_detector.js';
@@ -36,6 +39,10 @@ export type ConsolidationContext = PatternDetectionContext & {
     threshold?: number;
     worlddb?: WorldDBAdapter;
     contract?: Partial<Contract>;
+    existing_node_ids?: Iterable<string>;
+    existing_edge_ids?: Iterable<string>;
+    node_exists?: (node_id: string) => boolean;
+    edge_exists?: (edge_id: string) => boolean;
 };
 
 export type ConsolidationResult = {
@@ -106,7 +113,7 @@ function derive_contract(pattern: ConsolidationPattern, override: Partial<Contra
 }
 
 function derived_provenance(pattern: ConsolidationPattern, now: number): Provenance {
-    const source_trace: SourceTraceEntry[] = pattern.sources.flatMap((node) => [
+    const source_trace: SourceTraceEntry[] = ordered_sources(pattern.sources).flatMap((node) => [
         ...node.provenance.source_trace,
         { source_id: node.id, ref: node.content_hash, at: node.temporal.recorded_at },
     ]);
@@ -124,9 +131,7 @@ function avg_vector(nodes: readonly HydroNode[]): number[] | null {
 }
 
 function newest_source(pattern: ConsolidationPattern): HydroNode {
-    return [...pattern.sources].sort(
-        (left, right) => right.temporal.observed_at - left.temporal.observed_at,
-    )[0];
+    return newest_observed_node(pattern.sources);
 }
 
 function sources_stale(pattern: ConsolidationPattern, now: number): boolean {
@@ -179,11 +184,12 @@ function build_semantic(pattern: ConsolidationPattern, ctx: ConsolidationContext
     const statement = `Stable semantic memory: ${pattern.statement}`;
     const contract = derive_contract(pattern, ctx.contract);
     return create_hydro_node({
+        id: derived_memory_id(pattern),
         content: { raw: statement, canonical: statement.toLowerCase(), summary: statement },
         facets: { ...empty_facets(), semantic: { value: pattern.statement, weight: 1 } },
         world: newest.world,
         temporal: {
-            valid_from: ctx.now,
+            valid_from: newest.temporal.valid_from,
             valid_to: stale_fact ? ctx.now : null,
             observed_at: newest.temporal.observed_at,
             recorded_at: ctx.now,
@@ -211,6 +217,7 @@ function build_corrected(pattern: ConsolidationPattern, ctx: ConsolidationContex
     const newest = newest_source(pattern);
     const statement = `Corrected grounded belief: ${pattern.fact.statement}`;
     return create_hydro_node({
+        id: derived_memory_id(pattern),
         content: { raw: statement, canonical: statement.toLowerCase(), summary: statement },
         facets: { ...empty_facets(), semantic: { value: pattern.fact.statement, weight: 1 } },
         world: newest.world,
@@ -245,15 +252,27 @@ export function consolidate_memories(
     const memories: HydroNode[] = [];
     const edges: HydroEdge[] = [];
     const skipped: ConsolidationResult['skipped'] = [];
+    const existing_node_ids = new Set<string>(ctx.existing_node_ids ?? []);
+    for (const source of sources) existing_node_ids.add(source.id);
+    const existing_edge_ids = new Set<string>(ctx.existing_edge_ids ?? []);
+    const emitted_node_ids = new Set<string>();
+    const emitted_edge_ids = new Set<string>();
+    const node_exists = (id: string) => emitted_node_ids.has(id) || existing_node_ids.has(id) || ctx.node_exists?.(id) === true;
+    const edge_exists = (id: string) => emitted_edge_ids.has(id) || existing_edge_ids.has(id) || ctx.edge_exists?.(id) === true;
 
     for (const pattern of patterns) {
         if (pattern.signals.score < (ctx.threshold ?? default_threshold)) {
             skipped.push({ pattern, reason: `trigger score ${pattern.signals.score.toFixed(3)} below threshold` });
             continue;
         }
+        const memory_id = derived_memory_id(pattern);
+        if (node_exists(memory_id)) {
+            skipped.push({ pattern, reason: 'derived memory already exists' });
+            continue;
+        }
         const contract = derive_contract(pattern, ctx.contract);
         const provenance = derived_provenance(pattern, ctx.now);
-        const vector = avg_vector(pattern.sources);
+        const vector = avg_vector(ordered_sources(pattern.sources));
         let memory: HydroNode | null;
         if (pattern.kind === 'procedural') {
             memory = build_procedure_memory(pattern, { now: ctx.now, contract, provenance, vector });
@@ -270,8 +289,12 @@ export function consolidate_memories(
             continue;
         }
         memories.push(memory);
-        for (const source of pattern.sources) {
-            edges.push(create_derived_from_edge(memory.id, source.id, ctx.now, provenance));
+        emitted_node_ids.add(memory.id);
+        for (const source of ordered_sources(pattern.sources)) {
+            const edge = create_derived_from_edge(memory.id, source.id, ctx.now, provenance);
+            if (edge_exists(edge.id)) continue;
+            emitted_edge_ids.add(edge.id);
+            edges.push(edge);
         }
     }
 

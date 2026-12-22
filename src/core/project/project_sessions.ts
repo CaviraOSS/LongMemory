@@ -100,12 +100,13 @@ export async function import_project_session(memory: long_memory, project: Proje
     };
 }
 
-export async function list_project_sessions(memory: long_memory, state: project_state): Promise<project_session[]> {
+export async function list_project_sessions(memory: long_memory, state: project_state, ids: Iterable<string> = state.session_nodes): Promise<project_session[]> {
     const grouped = new Map<string, project_session>();
-    const nodes = await Promise.all([...state.session_nodes].map((id) => memory.explain(id)));
+    const nodes = await Promise.all([...ids].map((id) => memory.explain(id)));
+    nodes.sort((a, b) => Number(a.node?.metadata.session_sequence ?? 0) - Number(b.node?.metadata.session_sequence ?? 0));
     for (const entry of nodes) {
         const node = entry.node;
-        if (!node || node.state.status !== 'active' || typeof node.metadata.session_id !== 'string') continue;
+        if (!node || typeof node.metadata.session_id !== 'string') continue;
         const session_id = node.metadata.session_id;
         const current = grouped.get(session_id) ?? {
             session_id, project_id: state.project.project_id, agent_id: String(node.metadata.agent_id ?? 'unknown'),

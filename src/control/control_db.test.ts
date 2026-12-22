@@ -17,7 +17,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { control_db, type control_db_options } from './control_db.js';
+import Database from 'better-sqlite3';
+import { control_db, control_schema_version, type control_db_options } from './control_db.js';
 import { control_error } from './errors.js';
 import { create_token_value, parse_token } from './token.js';
 
@@ -126,4 +127,20 @@ test('token modules produce a parseable id and fixed-length hash', () => {
     assert.equal(parse_token(value.token)?.secret.length, 43);
     assert.equal(value.secret_hash.length, 64);
     assert.equal(parse_token('lm_bad'), null);
+});
+
+test('control database applies ordered migrations and rejects newer schemas', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-control-migration-'));
+    const path = join(directory, 'control.db');
+    const db = new control_db(path);
+    assert.equal(
+        db.raw<{ user_version: number }>('PRAGMA user_version')?.user_version,
+        control_schema_version,
+    );
+    db.close();
+    const raw = new Database(path);
+    raw.pragma('user_version = 999');
+    raw.close();
+    assert.throws(() => new control_db(path), /newer than supported schema version/);
+    rmSync(directory, { recursive: true, force: true });
 });

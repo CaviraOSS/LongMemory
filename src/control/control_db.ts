@@ -26,11 +26,16 @@ import type {
     control_user,
 } from './types.js';
 
-const schema_version = 1;
 const id_pattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const roles: readonly control_role[] = ['viewer', 'member', 'admin'];
 const dummy_hash = '0'.repeat(64);
 const last_used_resolution_ms = 60_000;
+
+type control_migration = {
+    version: number;
+    name: string;
+    up: (database: Database.Database) => void;
+};
 
 const schema = `
 CREATE TABLE users (
@@ -72,6 +77,14 @@ CREATE TABLE tokens (
 
 CREATE INDEX tokens_user_idx ON tokens(user_id);
 `;
+
+// Ordered migrations are append-only: never edit a released migration, add the next version.
+// Each migration runs in its own transaction so a failure leaves user_version untouched.
+export const control_migrations: readonly control_migration[] = [
+    { version: 1, name: 'initial', up: (database) => database.exec(schema) },
+];
+
+export const control_schema_version = control_migrations[control_migrations.length - 1].version;
 
 type control_token_row = control_token_record & { secret_hash: string };
 
@@ -411,16 +424,18 @@ export class control_db {
 
     private apply_schema(): void {
         const version = this.database.pragma('user_version', { simple: true }) as number;
-        if (version > schema_version) {
+        if (version > control_schema_version) {
             throw new Error(
-                `control database schema version ${version} is newer than supported version ${schema_version}`,
+                `control database schema version ${version} is newer than supported schema version ${control_schema_version}`,
             );
         }
-        if (version === schema_version) return;
-        this.database.transaction(() => {
-            this.database.exec(schema);
-            this.database.pragma(`user_version = ${schema_version}`);
-        })();
+        for (const migration of control_migrations) {
+            if (migration.version <= version) continue;
+            this.database.transaction(() => {
+                migration.up(this.database);
+                this.database.pragma(`user_version = ${migration.version}`);
+            })();
+        }
     }
 
     private secure_files(): void {

@@ -107,7 +107,7 @@ export class google_workspace_transport extends oauth_transport {
             const downloaded = await this.binary(`https://www.googleapis.com/drive/v3/files/${encode(item_id)}?alt=media`, context);
             data = downloaded.data; content_type = detect_content_type(item.name, downloaded.content_type || google_type);
         }
-        const extracted = await extract_content({ data, content_type, filename: item.name, fetch: this.options.fetch });
+        const extracted = await extract_content({ data, content_type, filename: item.name, fetch: this.options.fetch, outbound: this.outbound_options(), allow_env_credentials: this.allow_env_credentials, signal: context.signal, timeout_ms: this.timeout_ms });
         item.etag = file.md5Checksum ?? checksum(data);
         return { item, text: extracted.text, data, analysis: null, metadata: { ...extracted.metadata, provider: this.id, owners: file.owners ?? [], parents: file.parents ?? [] } };
     }
@@ -152,9 +152,12 @@ export class onedrive_transport extends oauth_transport {
         let url: string | null = query.cursor ?? this.start_url(query.search);
         const limit = query.limit ?? 1_000;
         while (url && items.length < limit) {
+            if (!this.is_graph_url(url)) throw new connector_transport_error('blocked_url', `OneDrive continuation URL is not on the Microsoft Graph host`, this.id);
             const payload = await this.json(url, {}, context);
             items.push(...(payload.value ?? []).filter((value: json) => value.file).map((value: json) => this.item(value)));
-            url = payload['@odata.nextLink'] ?? null;
+            const next = payload['@odata.nextLink'] ?? null;
+            if (next !== null && !this.is_graph_url(String(next))) throw new connector_transport_error('blocked_url', `OneDrive next link is not on the Microsoft Graph host`, this.id);
+            url = next ? String(next) : null;
         }
         return { items: items.slice(0, limit), next_cursor: url, total: null, metadata: { provider: this.id } };
     }
@@ -164,7 +167,7 @@ export class onedrive_transport extends oauth_transport {
         const item = this.item(item_payload);
         const downloaded = await this.binary(`https://graph.microsoft.com/v1.0/me/drive/items/${encode(item_id)}/content`, context);
         const content_type = detect_content_type(item.name, downloaded.content_type || String(item_payload.file?.mimeType ?? ''));
-        const extracted = await extract_content({ data: downloaded.data, content_type, filename: item.name, fetch: this.options.fetch });
+        const extracted = await extract_content({ data: downloaded.data, content_type, filename: item.name, fetch: this.options.fetch, outbound: this.outbound_options(), allow_env_credentials: this.allow_env_credentials, signal: context.signal, timeout_ms: this.timeout_ms });
         item.etag = item_payload.eTag ?? checksum(downloaded.data);
         return { item, text: extracted.text, data: downloaded.data, analysis: null, metadata: { ...extracted.metadata, provider: this.id, parent_reference: item_payload.parentReference, hashes: item_payload.file?.hashes ?? {} } };
     }
@@ -173,6 +176,15 @@ export class onedrive_transport extends oauth_transport {
         if (search) return `https://graph.microsoft.com/v1.0/me/drive/root/search(q='${encode(search)}')?$top=${this.options.page_size ?? 100}`;
         const root = this.options.root_path ? `/root:/${this.options.root_path.replace(/^\/+|\/+$/g, '')}:/children` : '/root/children';
         return `https://graph.microsoft.com/v1.0/me/drive${root}?$top=${this.options.page_size ?? 100}`;
+    }
+
+    private is_graph_url(value: string): boolean {
+        try {
+            const url = new URL(value);
+            return url.protocol === 'https:' && url.hostname.toLowerCase() === 'graph.microsoft.com';
+        } catch {
+            return false;
+        }
     }
 
     private item(value: json): source_item {

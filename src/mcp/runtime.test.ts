@@ -301,6 +301,7 @@ test('legacy construction still exposes one personal space and the same access',
         framework: 'opencode',
         read_only: true,
         allowed_tools: create_tool_allowlist(['longmemory_recall']),
+        allow_private: true,
     });
     assert.equal(runtime.memory, memory);
 

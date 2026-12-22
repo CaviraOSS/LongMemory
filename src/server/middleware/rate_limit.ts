@@ -21,11 +21,16 @@ type bucket = { count: number; reset_at: number };
 
 export class fixed_window_rate_limiter {
     private readonly buckets = new Map<string, bucket>();
+    private last_prune = Number.NEGATIVE_INFINITY;
     constructor(private readonly config: rate_limit_config, private readonly now = Date.now) {}
 
     check(request: IncomingMessage, response: ServerResponse): void {
         if (!this.config.enabled) return;
         const at = this.now();
+        if (at - this.last_prune >= this.config.window_ms) {
+            for (const [id, current] of this.buckets) if (current.reset_at <= at) this.buckets.delete(id);
+            this.last_prune = at;
+        }
         const key = request.socket.remoteAddress ?? 'unknown';
         let value = this.buckets.get(key);
         if (!value || value.reset_at <= at) value = { count: 0, reset_at: at + this.config.window_ms };
@@ -39,6 +44,5 @@ export class fixed_window_rate_limiter {
             response.setHeader('retry-after', String(Math.max(1, Math.ceil((value.reset_at - at) / 1_000))));
             throw new api_error(429, 'rate_limit_exceeded', 'Too many requests');
         }
-        if (this.buckets.size > 10_000) for (const [id, current] of this.buckets) if (current.reset_at <= at) this.buckets.delete(id);
     }
 }

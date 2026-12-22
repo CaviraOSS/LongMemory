@@ -78,6 +78,10 @@ export function create_hydro_edge(
 export class DurableGraph {
     private readonly nodes = new Map<string, HydroNode>();
     private readonly edges = new Map<string, HydroEdge>();
+    private readonly outgoing = new Map<string, HydroEdge[]>();
+    private readonly incoming = new Map<string, HydroEdge[]>();
+    private readonly by_type = new Map<string, HydroEdge[]>();
+    private edge_view_cache: HydroEdge[] | null = null;
     private readonly checkpoints = new Set<durable_graph_checkpoint>();
     private _revision = 0;
 
@@ -132,6 +136,7 @@ export class DurableGraph {
         const frozen = deep_freeze(edge);
         this.track_edge(frozen.id);
         this.edges.set(frozen.id, frozen);
+        this.index_edge(frozen);
         this._revision++;
         return frozen;
     }
@@ -168,6 +173,24 @@ export class DurableGraph {
         return [...this.edges.values()];
     }
 
+    /** Stable edge view for the current graph revision; changes identity on any edge mutation. */
+    edge_view(): readonly HydroEdge[] {
+        if (!this.edge_view_cache) this.edge_view_cache = [...this.edges.values()];
+        return this.edge_view_cache;
+    }
+
+    edges_of_type(type: string): readonly HydroEdge[] {
+        return this.by_type.get(type) ?? [];
+    }
+
+    outgoing_edges(id: string): HydroEdge[] {
+        return [...(this.outgoing.get(id) ?? [])];
+    }
+
+    incoming_edges(id: string): HydroEdge[] {
+        return [...(this.incoming.get(id) ?? [])];
+    }
+
     snapshot(): DurableGraphSnapshot {
         return { nodes: new Map(this.nodes), edges: new Map(this.edges) };
     }
@@ -192,6 +215,7 @@ export class DurableGraph {
             if (edge === undefined) this.edges.delete(id);
             else this.edges.set(id, edge);
         }
+        this.rebuild_edge_indexes();
         this._revision++;
     }
 
@@ -200,7 +224,39 @@ export class DurableGraph {
         this.edges.clear();
         for (const [id, node] of snapshot.nodes) this.nodes.set(id, node);
         for (const [id, edge] of snapshot.edges) this.edges.set(id, edge);
+        this.rebuild_edge_indexes();
         this._revision++;
+    }
+
+    private index_edge(edge: HydroEdge): void {
+        const outgoing = this.outgoing.get(edge.from) ?? [];
+        outgoing.push(edge);
+        this.outgoing.set(edge.from, outgoing);
+        const incoming = this.incoming.get(edge.to) ?? [];
+        incoming.push(edge);
+        this.incoming.set(edge.to, incoming);
+        const typed = this.by_type.get(edge.type) ?? [];
+        typed.push(edge);
+        this.by_type.set(edge.type, typed);
+        this.edge_view_cache = null;
+    }
+
+    private rebuild_edge_indexes(): void {
+        this.outgoing.clear();
+        this.incoming.clear();
+        this.by_type.clear();
+        this.edge_view_cache = null;
+        for (const edge of this.edges.values()) {
+            const outgoing = this.outgoing.get(edge.from) ?? [];
+            outgoing.push(edge);
+            this.outgoing.set(edge.from, outgoing);
+            const incoming = this.incoming.get(edge.to) ?? [];
+            incoming.push(edge);
+            this.incoming.set(edge.to, incoming);
+            const typed = this.by_type.get(edge.type) ?? [];
+            typed.push(edge);
+            this.by_type.set(edge.type, typed);
+        }
     }
 
     private track_node(id: string): void {
