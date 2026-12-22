@@ -57,6 +57,11 @@ the end of this file for historical context.
 
 - Added an `assetfeed` embedding provider (`ASSETFEED_API_KEY`) that batches up to 64 inputs per request and sends query/document input types.
 
+### Dashboard documentation
+
+- Clarified that dashboard chat assembles answers locally from retrieved memories
+  without calling a chat LLM, and corrected its backend error message to port 7331.
+
 ### Python SDK and package registry migration
 
 - Added `packages/longmemory-py`, a zero-runtime-dependency Python HTTP client
