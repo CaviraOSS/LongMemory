@@ -20,6 +20,22 @@ the end of this file for historical context.
 
 ## [Unreleased]
 
+### Security
+
+- Cleared every reported dependency advisory (`pnpm audit`: 153 → 0, and
+  `pnpm audit --prod`: 99 → 0).
+- Bumped `@modelcontextprotocol/sdk` to `^1.32.0` (six advisories, including
+  server bearer-auth and HTTP transport issues), `zod` to `^4.6.6` (unbounded
+  memory use while validating oversized constants), and `mammoth` to `^1.12.3`
+  (ReDoS in the style-map tokenizer).
+- Pinned patched transitive versions through pnpm `overrides` in
+  `pnpm-workspace.yaml` for `proxy-addr`, `cross-spawn`, `body-parser`,
+  `fast-uri`, `hono`, `@hono/node-server`, `ip-address`, `qs`, `semver`,
+  `@xmldom/xmldom`, `lodash`, `tar`, `ws`, `uuid`, `glob`, `minimatch`,
+  `brace-expansion`, `axios`, `follow-redirects`, `form-data`, `handlebars`,
+  `js-yaml`, `markdown-it`, `stream-json`, `undici`, `parse5`, `css-what`,
+  `@azure/msal-node`, and `esbuild`.
+
 ### Python SDK and package registry migration
 
 - Added `packages/longmemory-py`, a zero-runtime-dependency Python HTTP client
