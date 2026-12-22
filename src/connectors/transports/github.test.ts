@@ -70,3 +70,21 @@ test('issue cursors still select a GitHub page without slicing it again', async 
     assert.deepEqual(page.items.map((item) => item.name), ['Issue 2']);
     assert.equal(page.next_cursor, '3');
 });
+
+test('tree cursors must be non-negative safe integer offsets', async () => {
+    const github = transport();
+    for (const cursor of ['-1', '1.5', 'oops', '9007199254740992', '', ' ', '0x10']) {
+        await assert.rejects(github.list({ cursor }), { code: 'invalid_cursor' });
+    }
+    assert.deepEqual(await github.list({ cursor: '0' }), await github.list());
+});
+
+test('mixed listings allow a snapshot but never offer or accept an ambiguous cursor', async () => {
+    const github = transport();
+    const query: source_query = { kinds: ['file', 'issue'], limit: 1 };
+    const page = await github.list(query);
+    assert.equal(page.items[0].path, 'src/a.ts');
+    assert.equal(page.next_cursor, null);
+    await assert.rejects(github.list({ ...query, cursor: '1' }), { code: 'invalid_cursor' });
+    await assert.rejects(github.list({ kinds: ['directory', 'commit'], cursor: '0' }), { code: 'invalid_cursor' });
+});
