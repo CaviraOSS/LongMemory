@@ -39,7 +39,7 @@ test('readonly createProject never writes a missing hierarchy', async () => {
     const worlds_before = await memory.listWorlds();
     await assert.rejects(
         manager.createProject({ tenant_id: 'default', project_id: 'missing', name: 'Missing' }),
-        /read-only|project_not_found/,
+        { message: /^project hierarchy does not exist and the memory is read-only: missing$/ },
     );
     const worlds_after = await memory.listWorlds();
     assert.equal(worlds_after.length, worlds_before.length);
@@ -474,7 +474,7 @@ test('repeated syncs of a connector keep only its latest report, without plans, 
     const recorded = t.mock.method(project_state.prototype, 'record');
     const memory = createMemory({ store: 'memory' });
     const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
-    const manager = new project_memory({ memory, ...config });
+    const manager = new project_memory({ memory, ...config, connector_registry: default_connector_registry });
     await manager.createProject(config);
     await manager.ingestProjectEvent('release', { kind: 'decision', text: 'Ship monthly.', topic: 'cadence' });
     await manager.linkSourceToProject('release', { connector_id: 'docs', config: { documents: release_documents } });
@@ -788,7 +788,7 @@ test('a connector sync embeds the asset it registers before it waits for its tur
     const embedder = gated_embedder(['Earlier decision.', asset_text]);
     const memory = createMemory({ store: 'memory', embedding_provider: embedder.provider });
     const config = { tenant_id: 'default', project_id: 'release', name: 'Release' };
-    const manager = new project_memory({ memory, ...config });
+    const manager = new project_memory({ memory, ...config, connector_registry: default_connector_registry });
     await manager.createProject(config);
     await manager.linkSourceToProject('release', { connector_id: 'docs', config: { documents: release_documents } });
 
@@ -989,4 +989,180 @@ test('conflict reports paginate compact entries while preserving the total count
     assert.notEqual(first.conflicts[0].edge_id, second.conflicts[0].edge_id);
     assert.equal(first.conflicts[0].text_a, null);
     await memory.close();
+});
+
+test('project context reports estimated tokens removed by its budget', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'efficiency', name: 'Efficiency' };
+    const manager = new project_memory({ memory, ...config });
+    try {
+        await manager.createProject(config);
+        await manager.ingestProjectEvent('efficiency', { kind: 'goal', text: `Release safely ${'important details '.repeat(300)}` });
+        await manager.getProjectContext('efficiency', 'release', 128);
+        const stats = await memory.getStats();
+        assert.equal(stats.efficiency.context.packets, 1);
+        assert.ok(stats.efficiency.context.estimated_tokens_omitted > 0);
+    } finally { await memory.close(); }
+});
+
+test('long imported sessions compact old turns while retaining history and preventing reimport', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'compact', name: 'Compact' };
+    const manager = new project_memory({ memory, ...config });
+    const messages = Array.from({ length: 36 }, (_, i) => ({ role: 'assistant' as const, content: `Decision ${i}: ${'Use safe deployment settings. '.repeat(30)}`, at: 1000 + i }));
+    try {
+        await manager.createProject(config);
+        const session = await manager.importSession('compact', { session_id: 'session-1', agent_id: 'agent', provider: 'test', messages });
+        const old = (await memory.explain(session.node_ids[0])).node!;
+        const recent = (await memory.explain(session.node_ids.at(-1)!)).node!;
+        assert.equal(old.state.status, 'superseded');
+        assert.equal(recent.state.status, 'active');
+        assert.equal((await memory.getStats()).efficiency.archived_session_turns, 28);
+        const strict = await memory.recall({ text: 'deployment settings', mode: 'strict', permission_context: { project_ids: ['compact'] }, token_budget: 16 }) as import('../recall/strict_recall.js').StrictRecallResult;
+        assert.ok(!strict.trace.candidates.some((candidate) => candidate.id === session.node_ids[0]));
+        const historical = await memory.recall({ text: 'safe deployment', mode: 'historical', permission_context: { project_ids: ['compact'] } }) as import('../recall/historical_recall.js').HistoricalRecallResult;
+        assert.ok(historical.timeline.entries.some((entry) => entry.id === session.node_ids[0]));
+        const efficiency = (await memory.getStats()).efficiency;
+        assert.ok(efficiency.recall.superseded_session_turns_filtered > 0);
+        assert.ok(efficiency.recall.estimated_tokens_omitted > 0);
+        assert.ok((await memory.explain(session.node_ids[0])).incoming_edges.some((edge) => edge.type === 'supersedes'));
+        assert.equal((await manager.listSessions('compact'))[0].message_count, 36);
+        await assert.rejects(manager.importSession('compact', { session_id: 'session-1', agent_id: 'agent', provider: 'test', messages }), /already imported/);
+    } finally { await memory.close(); }
+});
+
+test('session compaction preserves summaries and history after reopening SQLite', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-compact-'));
+    const db_path = join(directory, 'memory.db');
+    const config = { tenant_id: 'default', project_id: 'compact', name: 'Compact' };
+    let memory = createMemory({ store: 'sqlite', db_path });
+    try {
+        let manager = new project_memory({ memory, ...config });
+        await manager.createProject(config);
+        const messages = Array.from({ length: 32 }, (_, i) => ({ role: 'assistant' as const, content: `Unique lighthouse decision ${i}: ${'deploy carefully. '.repeat(40)}`, at: 1000 + i }));
+        const session = await manager.importSession('compact', { session_id: 'persist', agent_id: 'agent', provider: 'test', messages });
+        await memory.close();
+        memory = createMemory({ store: 'sqlite', db_path });
+        manager = new project_memory({ memory, ...config });
+        await manager.openProject(config);
+        assert.equal((await manager.listSessions('compact'))[0].message_count, 32);
+        assert.equal((await memory.explain(session.node_ids[0])).node?.state.status, 'superseded');
+        const strict = await memory.recall({ text: 'lighthouse decision', mode: 'strict', permission_context: { project_ids: ['compact'] } }) as import('../recall/strict_recall.js').StrictRecallResult;
+        assert.ok(!strict.trace.candidates.some((candidate) => candidate.id === session.node_ids[0]));
+        const historical = await memory.recall({ text: 'lighthouse decision', mode: 'historical', permission_context: { project_ids: ['compact'] } }) as import('../recall/historical_recall.js').HistoricalRecallResult;
+        assert.ok(historical.timeline.entries.some((entry) => entry.id === session.node_ids[0]));
+        const result = await manager.recallProject('compact', { text: 'lighthouse decision', token_budget: 2048 }, 'project_planning');
+        assert.ok(result.memories.some((item) => item.node.metadata.project_event_kind === 'session_summary'));
+        await assert.rejects(manager.importSession('compact', { session_id: 'persist', agent_id: 'agent', provider: 'test', messages }), /already imported/);
+    } finally { await memory.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('session compaction can be disabled', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'uncompacted', name: 'Uncompacted', session_compaction: false as const };
+    const manager = new project_memory({ memory, ...config });
+    try {
+        await manager.createProject(config);
+        const messages = Array.from({ length: 32 }, (_, i) => ({ role: 'assistant' as const, content: `Turn ${i}`, at: 1000 + i }));
+        const session = await manager.importSession('uncompacted', { session_id: 'plain', agent_id: 'agent', provider: 'test', messages });
+        assert.equal((await memory.explain(session.node_ids[0])).node?.state.status, 'active');
+    } finally { await memory.close(); }
+});
+
+test('streamed session turns compact when the active threshold is reached again', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'stream', name: 'Stream', session_compaction: { threshold: 4, retain: 1, chunk_size: 2 } };
+    const manager = new project_memory({ memory, ...config });
+    const ids: string[] = [];
+    try {
+        await manager.createProject(config);
+        for (let i = 0; i < 7; i++) {
+            ids.push(await manager.ingestProjectEvent('stream', { kind: 'session_turn', text: `Streamed deployment decision ${i}`, at: 1000 + i, subjective: true, metadata: { session_id: 'stream-1', agent_id: 'agent', provider: 'test', session_role: 'assistant', session_sequence: i } }));
+            if (i === 4) assert.equal((await memory.explain(ids[3])).node?.state.status, 'active');
+        }
+        const states = await Promise.all(ids.map(async (id) => (await memory.explain(id)).node?.state.status));
+        assert.deepEqual(states, ['superseded', 'superseded', 'superseded', 'superseded', 'superseded', 'superseded', 'active']);
+    } finally { await memory.close(); }
+});
+
+test('streamed turns below the threshold do not rescan session history', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'stream-cost', name: 'Stream cost', session_compaction: { threshold: 100, retain: 8 } };
+    const manager = new project_memory({ memory, ...config });
+    const explain = memory.explain.bind(memory);
+    let calls = 0;
+    memory.explain = async (id) => { calls++; return explain(id); };
+    try {
+        await manager.createProject(config);
+        calls = 0;
+        for (let i = 0; i < 20; i++) await manager.ingestProjectEvent('stream-cost', { kind: 'session_turn', text: `Turn ${i}`, at: 1000 + i, subjective: true, metadata: { session_id: 'cost', session_sequence: i } });
+        assert.ok(calls < 80, `expected linear explain calls, received ${calls}`);
+    } finally { await memory.close(); }
+});
+
+test('a later compaction pass reads active turns without rescanning the archive', async () => {
+    const memory = createMemory({ store: 'memory' });
+    const config = { tenant_id: 'default', project_id: 'stream-batches', name: 'Stream batches', session_compaction: { threshold: 4, retain: 1, chunk_size: 2 } };
+    const manager = new project_memory({ memory, ...config });
+    const explain = memory.explain.bind(memory);
+    let calls = 0;
+    memory.explain = async (id) => { calls++; return explain(id); };
+    const event = (i: number) => ({ kind: 'session_turn' as const, text: `Batch turn ${i}`, at: 1000 + i, subjective: true, metadata: { session_id: 'batches', session_sequence: i } });
+    try {
+        await manager.createProject(config);
+        for (let i = 0; i < 30; i++) await manager.ingestProjectEvent('stream-batches', event(i));
+        calls = 0;
+        await manager.ingestProjectEvent('stream-batches', event(30));
+        assert.ok(calls < 25, `compaction should read active turns, received ${calls} lookups`);
+    } finally { await memory.close(); }
+});
+
+test('streamed session threshold counts are restored after reopening', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-stream-reopen-'));
+    const db_path = join(directory, 'memory.db');
+    const config = { tenant_id: 'default', project_id: 'stream-reopen', name: 'Stream reopen', session_compaction: { threshold: 4, retain: 1 } };
+    let memory = createMemory({ store: 'sqlite', db_path });
+    let manager = new project_memory({ memory, ...config });
+    const ids: string[] = [];
+    const event = (i: number) => ({ kind: 'session_turn' as const, text: `Restart turn ${i}`, at: 1000 + i, subjective: true, metadata: { session_id: 'restart', session_sequence: i } });
+    try {
+        await manager.createProject(config);
+        for (let i = 0; i < 3; i++) ids.push(await manager.ingestProjectEvent('stream-reopen', event(i)));
+        await memory.close();
+        memory = createMemory({ store: 'sqlite', db_path });
+        manager = new project_memory({ memory, ...config });
+        await manager.openProject(config);
+        ids.push(await manager.ingestProjectEvent('stream-reopen', event(3)));
+        assert.equal((await memory.explain(ids[0])).node?.state.status, 'superseded');
+        assert.equal((await memory.explain(ids[3])).node?.state.status, 'active');
+    } finally { await memory.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('interrupted session compaction can be retried without duplicating summaries', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'longmemory-compact-retry-'));
+    const db_path = join(directory, 'memory.db');
+    let memory = createMemory({ store: 'sqlite', db_path });
+    const config = { tenant_id: 'default', project_id: 'retry-compact', name: 'Retry compact', session_compaction: { threshold: 4, retain: 1, chunk_size: 2 } };
+    let manager = new project_memory({ memory, ...config });
+    const original = memory.applyImportPlan.bind(memory);
+    let fail = true;
+    memory.applyImportPlan = async (plan) => {
+        if (fail && plan.sync_item_id.startsWith('compact:')) { fail = false; throw new Error('interrupted compaction'); }
+        return original(plan);
+    };
+    try {
+        await manager.createProject(config);
+        const messages = Array.from({ length: 5 }, (_, i) => ({ role: 'assistant' as const, content: `Decision ${i}`, at: 1000 + i }));
+        await assert.rejects(manager.importSession('retry-compact', { session_id: 'retry', agent_id: 'agent', provider: 'test', messages }), /interrupted compaction/);
+        await memory.close();
+        memory = createMemory({ store: 'sqlite', db_path });
+        manager = new project_memory({ memory, ...config });
+        await manager.openProject(config);
+        await manager.compactSession('retry-compact', 'retry');
+        const session = (await manager.listSessions('retry-compact'))[0];
+        assert.deepEqual(await Promise.all(session.node_ids.map(async (id) => (await memory.explain(id)).node?.state.status)), ['superseded', 'superseded', 'superseded', 'superseded', 'active']);
+        const before = await memory.getStats();
+        await manager.compactSession('retry-compact', 'retry');
+        assert.equal((await memory.getStats()).nodes, before.nodes);
+    } finally { await memory.close(); rmSync(directory, { recursive: true, force: true }); }
 });

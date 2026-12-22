@@ -45,7 +45,7 @@ export function node(
     const observed_at = document.updated_at ?? document.created_at ?? document.fetched_at;
     return {
         key,
-        id: `connector:${connector_id}:${stable(document.external_id)}:${stable(key)}:${checksum.slice(0, 16)}`,
+        id: `connector:${connector_id}:${stable(document.external_id)}:${stable(key)}:${checksum.slice(0, 16)}:${hash(JSON.stringify([document.permissions, options.title ?? document.title])).slice(0, 12)}`,
         source_type: document.source_type,
         external_id: document.external_id,
         title: options.title ?? document.title,

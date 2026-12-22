@@ -44,6 +44,7 @@ export type ContextPacket = {
     evidence: memory_evidence[];
     within_budget: boolean;
     bundled_items: number;
+    estimated_tokens_omitted: number;
 };
 
 export type context_packet_options = {
@@ -75,6 +76,7 @@ export function build_context_packet(
     };
     let tokens_used = 0;
     let bundled_items = 0;
+    let estimated_tokens_omitted = 0;
 
     for (const candidate of scored) {
         let bundle = [...new Map((options.bundles?.get(candidate.node.id) ?? [])
@@ -94,14 +96,16 @@ export function build_context_packet(
         let rendered = `- ${evidence_text}`;
         let cost = count_tokens(rendered) + Number(lines.length > 0);
         if (tokens_used + cost > budget && bundle.length) {
+            const bundle_cost = cost;
             bundle = [];
             item_evidence = render(candidate.node, false);
             evidence_items = [item_evidence];
             evidence_text = item_evidence.text;
             rendered = `- ${evidence_text}`;
             cost = count_tokens(rendered) + Number(lines.length > 0);
+            if (tokens_used + cost <= budget) estimated_tokens_omitted += Math.max(0, bundle_cost - cost);
         }
-        if (tokens_used + cost > budget) continue;
+        if (tokens_used + cost > budget) { estimated_tokens_omitted += cost; continue; }
         items.push(candidate.node);
         evidence.push({ ...item_evidence, text: evidence_text, sources: evidence_items.flatMap((item) => item.sources ?? []) });
         lines.push(rendered);
@@ -117,5 +121,6 @@ export function build_context_packet(
         evidence,
         within_budget: tokens_used <= budget,
         bundled_items,
+        estimated_tokens_omitted,
     };
 }

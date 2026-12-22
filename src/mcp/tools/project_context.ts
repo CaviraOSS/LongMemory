@@ -15,7 +15,7 @@
 import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { mcp_runtime } from '../runtime.js';
 import { project_context_schema } from '../schemas/tool_schemas.js';
-import { resolve_agent, resolve_framework, resolve_project } from '../security/permissions.js';
+import { asset_access_for, resolve_agent, resolve_framework, resolve_project, resolve_task_id } from '../security/permissions.js';
 import { run_audited_tool } from './common.js';
 import { read_scopes, scoped_project, per_space_budget } from './read_scope.js';
 import { empty_project_context, project_context_view } from '../../core/project/project_context_result.js';
@@ -57,7 +57,7 @@ export function register_project_context_tool(server: mcp_server_sdk, runtime: m
                     const packet = await project.getProjectContext(
                         project_id, task, scoped_budget,
                         resolve_agent(child.access, input.agent_id), resolve_framework(child.access, input.framework),
-                        { user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles], task_id: input.task_id },
+                        { ...asset_access_for(child.access), task_id: resolve_task_id(child.access, input.task_id) },
                     );
                     spaces.push(view(project_id, packet, space, child));
                 } catch (error) {
@@ -85,7 +85,7 @@ export function register_project_context_tool(server: mcp_server_sdk, runtime: m
         const packet = await project.getProjectContext(
             project_id, task, budget,
             resolve_agent(child.access, input.agent_id), resolve_framework(child.access, input.framework),
-            { user_id: child.access.user_id, team_ids: [...child.access.team_ids], roles: [...child.access.roles], task_id: input.task_id },
+            { ...asset_access_for(child.access), task_id: resolve_task_id(child.access, input.task_id) },
         );
         return view(project_id, packet, space, child);
     }));

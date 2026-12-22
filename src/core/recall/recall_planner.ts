@@ -48,6 +48,7 @@ export type RecallDeps = {
     unresolved_contradiction?: (node_id: string) => boolean;
 
     sketch_relevance_of?: (node: HydroNode, query_terms: readonly string[]) => number;
+    get_node?: (id: string) => HydroNode | undefined;
 };
 
 export type temporal_preference = 'latest' | 'earliest' | null;

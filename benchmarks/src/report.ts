@@ -106,6 +106,11 @@ export function build_report(run_id: string, manifest: run_manifest, checkpoint:
         const abstentions = completed.filter((item) => item.abstention_correct !== null && item.abstention_correct !== undefined);
         const primary_ai = ai_cutoffs[`top_${quality_cutoff}`];
         const primary_quality = manifest.ai.enabled ? answer_accuracy[`top_${quality_cutoff}`] ?? 0 : quality_metric?.hit_rate ?? 0;
+        const max_context_tokens = completed.reduce((max, item) => Math.max(max, item.context_tokens ?? 0), 0);
+        const max_search_payload_bytes = completed.reduce(
+            (max, item) => Math.max(max, Buffer.byteLength(JSON.stringify(item.hits ?? []), "utf8")),
+            0,
+        );
         return {
             name: outcome.name,
             display_name: outcome.display_name,
@@ -125,6 +130,11 @@ export function build_report(run_id: string, manifest: run_manifest, checkpoint:
                 total: latency(totals),
             },
             average_context_tokens: round(average_tokens, 1),
+            resources: {
+                max_context_tokens,
+                max_search_payload_bytes,
+                rss_bytes: process.memoryUsage().rss,
+            },
             stale_leakage_rate: completed.length ? completed.filter((item) => item.stale_leakage).length / completed.length : 0,
             abstention_accuracy: abstentions.length ? abstentions.filter((item) => item.abstention_correct).length / abstentions.length : null,
             memscore: completed.length && quality_metric ? `${round(primary_quality * 100, 1)}% / ${round(search_latency.mean, 1)}ms / ${round(manifest.ai.enabled ? primary_ai?.tokens.context ?? 0 : average_tokens, 1)}tok` : null,
@@ -149,6 +159,12 @@ export function build_report(run_id: string, manifest: run_manifest, checkpoint:
             const primary = provider.answer_accuracy[`top_${primary_cutoff(manifest.cutoffs)}`] ?? 0;
             checks.push({ provider: provider.name, name: "answer accuracy", value: primary, comparator: "gte", target: benchmark_defaults.gates.answer_accuracy_min, passed: primary >= benchmark_defaults.gates.answer_accuracy_min });
         }
+        checks.push(
+            { provider: provider.name, name: "max context tokens", value: provider.resources.max_context_tokens, comparator: "lte", target: manifest.context_token_budget, passed: provider.resources.max_context_tokens <= manifest.context_token_budget },
+            { provider: provider.name, name: "search p95 latency ms", value: round(provider.latency.search.p95, 2), comparator: "lte", target: benchmark_defaults.gates.search_p95_ms_max, passed: provider.latency.search.p95 <= benchmark_defaults.gates.search_p95_ms_max },
+            { provider: provider.name, name: "max search payload bytes", value: provider.resources.max_search_payload_bytes, comparator: "lte", target: benchmark_defaults.gates.max_search_payload_bytes, passed: provider.resources.max_search_payload_bytes <= benchmark_defaults.gates.max_search_payload_bytes },
+            { provider: provider.name, name: "process rss bytes", value: provider.resources.rss_bytes, comparator: "lte", target: benchmark_defaults.gates.rss_bytes_max, passed: provider.resources.rss_bytes <= benchmark_defaults.gates.rss_bytes_max },
+        );
     }
     return {
         schema_version: 2,
@@ -235,6 +251,12 @@ export function markdown(report: benchmark_report): string {
             const coverage = report.manifest.dataset_coverage?.[dataset.dataset];
             return `| ${dataset.dataset} | ${coverage?.variant ?? 'unrecorded'} | ${coverage?.selected ?? dataset.questions} / ${coverage?.total ?? 'unknown'} | ${dataset.questions} | ${dataset.failed_questions} |`;
         }) ?? []),
+        "",
+        "## Gates",
+        "",
+        "| Provider | Check | Value | Target | Status |",
+        "| --- | --- | ---: | ---: | --- |",
+        ...report.gates.checks.map((check) => `| ${check.provider} | ${check.name} | ${check.value} | ${check.comparator} ${check.target} | ${check.passed ? "pass" : "FAIL"} |`),
         "",
         "## Methodology",
         "",

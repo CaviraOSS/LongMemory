@@ -19,7 +19,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { default_connector_registry } from '../connectors/registry.js';
+import { create_connector_registry } from '../connectors/registry.js';
 import { control_db } from '../control/control_db.js';
 import { public_permission } from '../core/connectors/permission.js';
 import type { SourceDocument } from '../core/connectors/source_document.js';
@@ -72,12 +72,17 @@ const release_documents: SourceDocument[] = [1, 2, 3].map((index) => ({
 }));
 
 // The docs connector, connected to the three documents whatever configuration the sync passes.
-default_connector_registry.register('test_release_docs', () => {
-    const connector = default_connector_registry.load('docs');
-    const connect = connector.connect.bind(connector);
-    connector.connect = () => connect({ documents: release_documents });
-    return connector;
-});
+// Each test gets its own registry so the test connector never leaks into other tests or servers.
+const create_release_registry = () => {
+    const registry = create_connector_registry();
+    registry.register('test_release_docs', () => {
+        const connector = registry.load('docs');
+        const connect = connector.connect.bind(connector);
+        connector.connect = () => connect({ documents: release_documents });
+        return connector;
+    });
+    return registry;
+};
 
 type sync_reply = { connector_id: string; dry_run: boolean; plans: unknown[]; started_at: number };
 
@@ -86,7 +91,8 @@ type sync_reply = { connector_id: string; dry_run: boolean; plans: unknown[]; st
 // each call maps all three documents again and returns their plans.
 const assert_syncs_keep_latest_report = async (t: TestContext, config: server_config, auth: Record<string, string>) => {
     const recorded = t.mock.method(project_state.prototype, 'record');
-    const app = create_long_memory_app({ config });
+    const registry = create_release_registry();
+    const app = create_long_memory_app({ config, connector_registry: registry });
     const server = createServer(app.handler);
     const base = await listen(server);
     const tool = async (name: string, args: Record<string, unknown>) => {
@@ -121,6 +127,7 @@ const assert_syncs_keep_latest_report = async (t: TestContext, config: server_co
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await app.close();
+        registry.unregister('test_release_docs');
     }
 };
 

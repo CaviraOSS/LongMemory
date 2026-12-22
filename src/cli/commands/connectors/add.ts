@@ -21,6 +21,7 @@ import { command_flags, flag, positional, require_value } from '../../context/cl
 import { cli_error, exit_codes } from '../../output/errors.js';
 import { emit } from '../../output/pretty.js';
 import { panel } from '../../output/panel.js';
+import { redact_secrets } from '../../output/redact.js';
 
 export const connectors_add_command: cli_command = async (context) => {
     command_flags(context, ['config', 'set']);
@@ -45,6 +46,7 @@ export const connectors_add_command: cli_command = async (context) => {
     const local = load_local_config(root);
     const next = { ...local, connectors: { ...(local.connectors ?? {}), [id]: connector_config } };
     const path = context.dry_run ? null : save_local_config(root, next);
-    const result = { ok: true, connector_id: id, connector: definition.name, config: connector_config, config_path: path, dry_run: context.dry_run };
+    const redacted = redact_secrets(connector_config) as Record<string, unknown>;
+    const result = { ok: true, connector_id: id, connector: definition.name, config: redacted, config_path: path, dry_run: context.dry_run };
     emit(context, result, () => panel(context.dry_run ? 'Configuration validated; nothing written.' : 'Connector configuration saved.', context.colors, { title: definition.name, kind: context.dry_run ? 'warning' : 'success', width: context.terminal_width, rows: [['ID', id], ['Config', path ?? 'dry run'], ['Required fields', definition.required_config.join(', ') || 'none']] }));
 };

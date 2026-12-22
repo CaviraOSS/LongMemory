@@ -15,7 +15,7 @@ from .errors import LongMemoryConnectionError, LongMemoryError
 
 Client = LongMemory
 Memory = LongMemory
-__version__ = "1.0.0"
+__version__ = "2.1.5"
 
 __all__ = [
     "AsyncLongMemory",

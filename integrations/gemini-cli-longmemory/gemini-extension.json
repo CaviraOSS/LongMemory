@@ -1,15 +1,15 @@
 {
-    "name": "longmemory",
-    "version": "2.1.0",
-    "contextFileName": "GEMINI.md",
-    "mcpServers": {
-        "longmemory": {
-            "command": "longmemory",
-            "args": [
-                "mcp",
-                "--project",
-                "current"
-            ]
-        }
+  "name": "longmemory",
+  "version": "2.1.5",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "longmemory": {
+      "command": "longmemory",
+      "args": [
+        "mcp",
+        "--project",
+        "current"
+      ]
     }
+  }
 }

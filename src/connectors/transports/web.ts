@@ -15,6 +15,7 @@
 
 import { connector_transport, type connector_transport_options } from './base.js';
 import { extract_text } from './extractors/file_analysis.js';
+import { without_sensitive_headers } from './outbound_guard.js';
 import type { source_capability, source_context, source_document, source_item, source_page, source_query } from './types.js';
 
 const decode = (value: string) => value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&(amp|lt|gt|quot);/g, (entity) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' })[entity] ?? entity).trim();
@@ -28,16 +29,19 @@ export class web_transport extends connector_transport {
     readonly capabilities: readonly source_capability[] = ['list', 'fetch'];
     protected readonly urls: string[];
     protected readonly headers: Record<string, string>;
+    private readonly configured_origins: Set<string>;
 
     constructor(options: web_transport_options) {
         super(options);
         this.id = options.id ?? 'web';
         this.display_name = options.display_name ?? 'Web';
         this.urls = [...new Set(options.urls.map((url) => new URL(url).href))];
+        this.configured_origins = new Set(this.urls.map((url) => new URL(url).origin));
         this.headers = options.headers ?? {};
     }
 
-    protected async list_items(query: source_query, _context: source_context): Promise<source_page> {
+    protected async list_items(query: source_query, context: source_context): Promise<source_page> {
+        context.signal?.throwIfAborted();
         const filtered = this.urls.filter((url) => !query.search || url.toLowerCase().includes(query.search.toLowerCase())).slice(0, query.limit ?? this.urls.length);
         const items = filtered.map((url) => this.item(url));
         return { items, next_cursor: null, total: items.length, metadata: {} };
@@ -45,7 +49,7 @@ export class web_transport extends connector_transport {
 
     protected async fetch_item(item_id: string, context: source_context): Promise<source_document> {
         const url = new URL(item_id).href;
-        const response = await this.request(url, { headers: { accept: 'text/html,text/plain,application/json,application/xml;q=0.9,*/*;q=0.1', ...this.headers } }, context);
+        const response = await this.request(url, { headers: this.item_headers(url, { accept: 'text/html,text/plain,application/json,application/xml;q=0.9,*/*;q=0.1' }) }, context);
         const data = new Uint8Array(await response.arrayBuffer());
         const mime_type = response.headers.get('content-type')?.split(';')[0] ?? null;
         const extracted = extract_text(new URL(url).pathname || 'index.html', data, mime_type);
@@ -56,6 +60,13 @@ export class web_transport extends connector_transport {
             analysis: extracted.analysis,
             metadata: { status: response.status, final_url: response.url },
         };
+    }
+
+    protected item_headers(url: string, defaults: Record<string, string>): Headers {
+        const headers = new Headers(defaults);
+        for (const [name, value] of Object.entries(this.headers)) headers.set(name, value);
+        if (!this.configured_origins.has(new URL(url).origin)) return without_sensitive_headers(headers);
+        return headers;
     }
 
     protected item(url: string): source_item {
@@ -88,7 +99,7 @@ export class rss_transport extends web_transport {
     }
 
     protected async list_items(query: source_query, context: source_context): Promise<source_page> {
-        const response = await this.request(this.urls[0], { headers: { accept: 'application/rss+xml,application/atom+xml,application/xml,text/xml', ...this.headers } }, context);
+        const response = await this.request(this.urls[0], { headers: this.item_headers(this.urls[0], { accept: 'application/rss+xml,application/atom+xml,application/xml,text/xml' }) }, context);
         const xml = await response.text();
         const entries = [...xml.matchAll(/<(item|entry)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi)].map((match) => match[2]);
         const items = entries.map((entry, index): source_item => {

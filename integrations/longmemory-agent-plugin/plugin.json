@@ -1,22 +1,22 @@
 {
-    "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-    "name": "longmemory",
-    "version": "2.1.0",
-    "description": "Durable personal and team memory for Cursor, GitHub Copilot, and Devin/Windsurf.",
-    "author": {
-        "name": "CaviraOSS",
-        "url": "https://github.com/CaviraOSS"
-    },
-    "homepage": "https://github.com/CaviraOSS/LongMemory",
-    "repository": "https://github.com/CaviraOSS/LongMemory",
-    "license": "Apache-2.0",
-    "keywords": [
-        "memory",
-        "mcp",
-        "agents",
-        "cursor",
-        "copilot",
-        "devin",
-        "windsurf"
-    ]
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "longmemory",
+  "version": "2.1.5",
+  "description": "Durable personal and team memory for Cursor, GitHub Copilot, and Devin/Windsurf.",
+  "author": {
+    "name": "CaviraOSS",
+    "url": "https://github.com/CaviraOSS"
+  },
+  "homepage": "https://github.com/CaviraOSS/LongMemory",
+  "repository": "https://github.com/CaviraOSS/LongMemory",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "mcp",
+    "agents",
+    "cursor",
+    "copilot",
+    "devin",
+    "windsurf"
+  ]
 }

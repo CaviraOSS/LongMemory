@@ -25,6 +25,7 @@ import { associative_recall, associative_policy_from_env, type AssociativeRecall
 import { grounded_recall, type GroundedRecallResult } from './recall/grounded_recall.js';
 import { historical_recall, type HistoricalRecallResult } from './recall/historical_recall.js';
 import { strict_recall, type StrictRecallResult } from './recall/strict_recall.js';
+import { can_access_node } from './recall/mode_gates.js';
 import { redact_entity_context, type Entity, type EntityMention } from './types/entity.js';
 import type { HydroEdge } from './types/hydro_edge.js';
 import type { HydroNode } from './types/hydro_node.js';
@@ -35,8 +36,8 @@ import type { HydrographImportPlan, hydrograph_import_result, planned_edge } fro
 import { permission_contract } from './connectors/permission.js';
 import { EntityResolver } from './resolver/entity_resolver.js';
 import { WorldGraph } from './worlds/recursive_world.js';
-import { InMemoryWorldDB } from './grounding/worlddb_adapter.js';
-import { SqliteStore } from '../stores/sqlite/sqlite_store.js';
+import { InMemoryWorldDB, type WorldDBAdapter } from './grounding/worlddb_adapter.js';
+import { default_sqlite_store_factory, type MemoryStore, type PruneOptions, type StoreFactory } from './store.js';
 import { resolve_multilingual_entity } from './i18n/multilingual_entity_resolver.js';
 import { format_crosslingual_recall, type crosslingual_recall_query, type crosslingual_recall_result, type translation_provider } from './i18n/crosslingual_recall.js';
 import { detect_language, type language_code } from './i18n/language_detection.js';
@@ -53,10 +54,22 @@ export type embedding_provider = {
     embed(text: string, context?: embedding_context): number[] | Promise<number[]>;
 };
 
+export type retention_config = {
+    audit?: PruneOptions;
+    cold_logs?: PruneOptions;
+};
+
 export type memory_config = {
     store?: memory_store_kind;
     db_path?: string;
     readonly?: boolean;
+    store_factory?: StoreFactory;
+    startup_integrity_check?: boolean;
+    sketch_operation_compaction_threshold?: number;
+    worlddb?: WorldDBAdapter;
+    audit_retention?: PruneOptions;
+    cold_log_retention?: PruneOptions;
+    retention?: retention_config;
     embedding_provider?: embedding_provider | ((text: string) => number[] | Promise<number[]>);
     embedding_dimension?: number;
     embedding_cache_size?: number;
@@ -79,6 +92,7 @@ export type memory_config = {
     fallback_language?: language_code;
     decay_policy?: Partial<decay_policy>;
     associative_policy?: Partial<associative_policy>;
+    now?: () => number;
 };
 
 export type decay_cycle_params = {
@@ -159,18 +173,48 @@ export type memory_stats = {
     cold_log_enabled: boolean;
     consolidation_enabled: boolean;
     closed: boolean;
+    efficiency: {
+        scope: 'instance_lifetime';
+        embedding_cache: { memory_hits: number; memory_misses: number; persistent_hits: number; persistent_misses: number; hit_rate: number | null; persistent_hit_rate: number | null };
+        context: { packets: number; estimated_tokens_omitted: number };
+        recall: { packets: number; estimated_tokens_omitted: number; superseded_session_turns_filtered: number; other_session_turns_filtered: number };
+        archived_session_turns: number;
+    };
+};
+
+export type space_quota = { memories: number | null; embeddings: number | null };
+export type space_quota_usage = space_quota & { used_memories: number; used_embeddings: number };
+export type purge_nodes_result = {
+    nodes: number;
+    edges: number;
+    contradictions: number;
+    world_node_refs: number;
+    world_edge_refs: number;
+    placements: number;
 };
 
 export interface long_memory {
     ingest(event: MemoryEvent): Promise<IngestResult>;
     recall(query: public_recall_query): Promise<StrictRecallResult | HistoricalRecallResult | AssociativeRecallResult | GroundedRecallResult>;
     explain(id: string): Promise<memory_explanation>;
+    loadNode(id: string): Promise<HydroNode | null>;
+    getNode(id: string): Promise<HydroNode | null>;
     getWorld(id: string): Promise<World | null>;
     listWorlds(params?: world_list_params): Promise<World[]>;
     getEntity(id: string): Promise<Entity | null>;
     resolveEntity(input: EntityMention): Promise<ReturnType<IngestEngine['resolver']['resolve']>>;
     getTimeline(params?: timeline_params): Promise<HistoricalRecallResult>;
-    getStats(): Promise<memory_stats>;
+    getStats(permission_context?: NonNullable<GateContext['permission_context']>): Promise<memory_stats>;
+    getSpaceQuota(): Promise<space_quota_usage>;
+    setSpaceQuota(quota: space_quota): Promise<void>;
+    exportSpaceRecords(options: { permission_context?: GateContext['permission_context']; unrestricted?: boolean; limit: number; node_after?: number; audit_after?: number; node_done?: boolean; audit_done?: boolean }): Promise<{
+        provenance: Array<{ node_id: string; provenance: HydroNode['provenance']; connector_provenance: unknown }>;
+        audit: Array<{ id: number; kind: string | null; at: number; affected_node_ids: string[] }>;
+        next_node_after: number | null; next_audit_after: number | null;
+    }>;
+    recordContextSavings?(estimated_tokens_omitted: number): void;
+    getConnectorCursor?(key: string): Promise<import('./connectors/sync_cursor.js').SyncCursor | null>;
+    setConnectorCursor?(key: string, cursor: import('./connectors/sync_cursor.js').SyncCursor): Promise<void>;
     recallMultilingual(query: crosslingual_recall_query): Promise<crosslingual_recall_result>;
     applyImportPlan(plan: HydrographImportPlan): Promise<hydrograph_import_result>;
     // The vector applyImportPlan stores for a planned node with this content: the same provider,
@@ -179,6 +223,10 @@ export interface long_memory {
     embedImportContent(content: string): Promise<number[] | null>;
     runDecay(params?: decay_cycle_params): Promise<decay_cycle_result>;
     reinforce(id: string, params?: reinforcement_params): Promise<HydroNode>;
+    pruneAuditLog(options?: PruneOptions): Promise<{ removed: number }>;
+    pruneColdLogs(options?: PruneOptions): Promise<{ removed: number }>;
+    compactSketches(at?: number): Promise<{ pruned: number; compacted: number }>;
+    purgeNodes(node_ids: readonly string[]): Promise<purge_nodes_result>;
     close(): Promise<void>;
     status(): { name: 'longmemory-hydrograph'; phase: 'phase-19-public-api'; ready: boolean; store: memory_store_kind };
     invariants(): readonly string[];
@@ -189,6 +237,7 @@ const defaults: Required<Pick<memory_config,
     'strict_confidence_threshold' | 'grounding_threshold' | 'enable_cold_log' | 'embedding_dimension' | 'embedding_cache_size' |
     'enable_consolidation' | 'benchmark_mode' | 'tenant_id' | 'user_id'
     | 'default_language' | 'preserve_original_text' | 'enable_translation' | 'enable_transliteration' | 'fallback_language'
+    | 'startup_integrity_check' | 'sketch_operation_compaction_threshold'
 >> = {
     store: 'memory',
     db_path: './longmemory.db',
@@ -208,27 +257,44 @@ const defaults: Required<Pick<memory_config,
     enable_translation: false,
     enable_transliteration: true,
     fallback_language: 'en',
+    startup_integrity_check: false,
+    sketch_operation_compaction_threshold: 512,
 };
+
+function validate_prune_options(options: PruneOptions | undefined, label: string): void {
+    if (!options) return;
+    if (options.before !== undefined && !Number.isFinite(options.before)) throw new Error(`${label} before must be finite`);
+    if (options.max_rows !== undefined && (!Number.isSafeInteger(options.max_rows) || options.max_rows < 0)) {
+        throw new Error(`${label} max_rows must be a non-negative safe integer`);
+    }
+}
+
+const connector_world_key = (connector_id: string, key: string) => `${connector_id}\u0000${key}`;
 
 class bounded_embedding_cache {
     private readonly values = new Map<string, Promise<number[] | null>>();
+    hits = 0;
+    misses = 0;
 
     constructor(private readonly capacity: number) { }
 
-    async get(key: string, load: () => number[] | null | Promise<number[] | null>): Promise<number[] | null> {
-        if (this.capacity === 0) return load();
+    async get(key: string, load: () => number[] | null | Promise<number[] | null>, retain: () => boolean = () => true): Promise<number[] | null> {
+        if (this.capacity === 0) { this.misses++; return load(); }
         const cached = this.values.get(key);
         if (cached) {
+            this.hits++;
             this.values.delete(key);
             this.values.set(key, cached);
             const vector = await cached;
             return vector ? [...vector] : null;
         }
+        this.misses++;
         const pending = Promise.resolve(load()).then((vector) => vector ? [...vector] : null);
         this.values.set(key, pending);
         while (this.values.size > this.capacity) this.values.delete(this.values.keys().next().value as string);
         try {
             const vector = await pending;
+            if (!retain() && this.values.get(key) === pending) this.values.delete(key);
             return vector ? [...vector] : null;
         } catch (error) {
             if (this.values.get(key) === pending) this.values.delete(key);
@@ -244,36 +310,74 @@ const embed = async (
     text: string,
     language: language_code,
     purpose: embedding_context['purpose'],
-): Promise<number[] | null> => cache.get(`${purpose ?? 'document'}:${language}:${sha256_hex(text)}`, async () => {
-    if (provider) return typeof provider === 'function' ? provider(text) : provider.embed(text, { language, purpose });
+    persistent_cache?: embedding_context['cache'],
+): Promise<number[] | null> => {
+    let fallback = false;
+    return cache.get(`${purpose ?? 'document'}:${language}:${sha256_hex(text)}`, async () => {
+    if (provider) return typeof provider === 'function' ? provider(text) : provider.embed(text, { language, purpose, cache: persistent_cache, on_fallback: () => { fallback = true; } });
     return multilingual.embed(text, language);
-});
+    }, () => !fallback);
+};
 
 export function create_memory(config: memory_config = {}): long_memory {
     const cfg = { ...defaults, ...config };
-    if (!Number.isInteger(cfg.embedding_cache_size) || cfg.embedding_cache_size < 0) throw new Error('embedding_cache_size must be a non-negative integer');
+    const clock = config.now ?? (() => Date.now());
+    if (!Number.isSafeInteger(cfg.embedding_cache_size) || cfg.embedding_cache_size < 0) throw new Error('embedding_cache_size must be a non-negative safe integer');
+    if (!Number.isSafeInteger(cfg.sketch_operation_compaction_threshold) || cfg.sketch_operation_compaction_threshold < 0) {
+        throw new Error('sketch_operation_compaction_threshold must be a non-negative safe integer');
+    }
+    const audit_retention = config.audit_retention ?? config.retention?.audit;
+    const cold_log_retention = config.cold_log_retention ?? config.retention?.cold_logs;
+    validate_prune_options(audit_retention, 'audit_retention');
+    validate_prune_options(cold_log_retention, 'cold_log_retention');
     // live env edits never reach an already-open instance; re-create to pick up new flags.
     const recall_policy = associative_policy_from_env(process.env, config.associative_policy);
     const multilingual_embeddings = config.multilingual_embedding_provider ?? new deterministic_multilingual_embeddings(cfg.embedding_dimension);
     const embedding_cache = new bounded_embedding_cache(cfg.embedding_cache_size);
-    let store: SqliteStore | null = null;
-    if (cfg.store === 'sqlite') {
-        store = new SqliteStore(cfg.db_path, {
+    const persistent_stats = { hits: 0, misses: 0 };
+    const context_stats = { packets: 0, estimated_tokens_omitted: 0 };
+    const recall_stats = { packets: 0, estimated_tokens_omitted: 0, superseded_session_turns_filtered: 0, other_session_turns_filtered: 0 };
+    const connector_cursors = new Map<string, import('./connectors/sync_cursor.js').SyncCursor>();
+    const factory = config.store_factory ?? default_sqlite_store_factory;
+    const store: MemoryStore | null = cfg.store === 'sqlite'
+        ? factory({
+            path: cfg.db_path,
             tenant_id: cfg.tenant_id,
             user_id: cfg.user_id,
             readonly: config.readonly ?? false,
             file_must_exist: config.readonly ?? false,
-            startup_integrity_check: true,
-        });
-    }
+            startup_integrity_check: cfg.startup_integrity_check,
+            sketch_operation_compaction_threshold: cfg.sketch_operation_compaction_threshold,
+            now: clock,
+        })
+        : null;
+    const persistent_cache: embedding_context['cache'] | undefined = store && cfg.embedding_cache_size > 0 ? {
+        get(key) {
+            try {
+                const vector = store!.get_embedding_cache(key);
+                if (!vector) { persistent_stats.misses++; return null; }
+                if (vector.length === cfg.embedding_dimension && vector.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+                    persistent_stats.hits++;
+                    return vector;
+                }
+                persistent_stats.misses++;
+                return null;
+            } catch { persistent_stats.misses++; return null; }
+        },
+        set(key, vector) {
+            if (config.readonly) return;
+            store!.set_embedding_cache(key, vector, cfg.embedding_cache_size);
+        },
+    } : undefined;
 
     const recovered_nodes = store?.load_nodes() ?? [];
     const recovered_edges = store?.load_edges() ?? [];
     const recovered_worlds = store?.load_worlds() ?? [];
+    const recovered_placements = store?.load_placements() ?? [];
     const graph = new DurableGraph();
     const index = new InMemoryRecallIndex([]);
-    const resolver = new EntityResolver();
-    const worlddb = new InMemoryWorldDB();
+    const resolver = new EntityResolver({ now: clock });
+    const worlddb: WorldDBAdapter = config.worlddb ?? new InMemoryWorldDB(clock);
     const recovered_sketches = store?.load_sketch_state('global');
     const sketches = recovered_sketches?.options.vector_dimension === cfg.embedding_dimension
         ? recovered_sketches
@@ -281,24 +385,34 @@ export function create_memory(config: memory_config = {}): long_memory {
     // The operation log replays onto the stored snapshot, so a snapshot the engine did not adopt (missing,
     // or in another embedding dimension) is replaced before any operation in this dimension is appended.
     if (store && sketches !== recovered_sketches && config.readonly !== true) store.save_sketch_state('global', sketches);
-    const worlds = new WorldGraph({ dim: sketches.options.vector_dimension });
+    const worlds = new WorldGraph({ now: clock, dim: sketches.options.vector_dimension });
     for (const node of recovered_nodes) {
         graph.apply_node_version(node);
         index.add(node);
     }
     for (const edge of recovered_edges) graph.add_edge(edge);
     for (const entity of store?.load_entities() ?? []) resolver.register_entity(entity);
-    for (const fact of store?.load_grounded_facts() ?? []) worlddb.upsert(fact);
+    for (const fact of store?.load_grounded_facts() ?? []) worlddb.upsert?.(fact);
     if (recovered_worlds.length > 0) {
+        const legacy_placements = recovered_nodes.map((node) => ({
+            node_id: node.id,
+            from_world_id: null,
+            to_world_id: node.world.world_id,
+            at: node.temporal.recorded_at,
+        }));
+        // Persisted placements are authoritative; older databases without the table fall back
+        // to synthesizing initial placements, and any node missing a persisted row is backfilled.
+        const persisted_nodes = new Set(recovered_placements.map((placement) => placement.node_id));
+        const placement_history = [
+            ...recovered_placements,
+            ...legacy_placements.filter((placement) => !persisted_nodes.has(placement.node_id)),
+        ];
+        const primary_world_of = new Map(recovered_nodes.map((node) => [node.id, node.world.world_id]));
+        for (const placement of placement_history) primary_world_of.set(placement.node_id, placement.to_world_id);
         worlds.restore({
             worlds: new Map(recovered_worlds.map((world) => [world.id, world])),
-            primary_world_of: new Map(recovered_nodes.map((node) => [node.id, node.world.world_id])),
-            placement_history: recovered_nodes.map((node) => ({
-                node_id: node.id,
-                from_world_id: null,
-                to_world_id: node.world.world_id,
-                at: node.temporal.recorded_at,
-            })),
+            primary_world_of,
+            placement_history,
         });
     }
     const engine = new IngestEngine({
@@ -308,6 +422,7 @@ export function create_memory(config: memory_config = {}): long_memory {
         worlds,
         worlddb,
         sketches,
+        now: clock,
         auto_consolidate: cfg.enable_consolidation,
     });
 
@@ -320,12 +435,22 @@ export function create_memory(config: memory_config = {}): long_memory {
         ensure_open();
         if (config.readonly === true) throw new Error('connector import is unavailable in readonly mode');
     };
+    const assert_writable = (feature: string) => {
+        ensure_open();
+        if (config.readonly === true) throw new Error(`${feature} is unavailable in readonly mode`);
+    };
+    const apply_retention = () => {
+        if (!store || config.readonly === true) return;
+        if (audit_retention) store.prune_audit_log(audit_retention);
+        if (cold_log_retention) store.prune_cold_logs(cold_log_retention);
+    };
     const embed_import_content = (content: string) =>
-        embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, content, detect_language(content).language ?? cfg.default_language, 'document');
+        embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, content, detect_language(content).language ?? cfg.default_language, 'document', persistent_cache);
     const deps = () => ({
         index: engine.index,
         world_graph: engine.worlds,
         resolver: engine.resolver,
+        get_node: (id: string) => engine.graph.get_node(id),
         contradiction_pressure_of: (id: string) => engine.graph.get_node(id)?.state.status === 'contradicted' ? 1 : 0,
         unresolved_contradiction: (id: string) => engine.graph.get_node(id)?.state.status === 'contradicted',
         sketch_relevance_of: (_node: HydroNode, terms: readonly string[]) => engine.sketches.relevance('patterns', terms),
@@ -399,11 +524,15 @@ export function create_memory(config: memory_config = {}): long_memory {
                     provider: translated.provider ?? cfg.translation_provider.name ?? 'translation-provider',
                     target_language: translation_target,
                     confidence: translated.confidence,
-                    derived_at: event.at ?? Date.now(),
+                    derived_at: event.at ?? clock(),
                     source_text_hash: sha256_hex(event.text),
                 };
             }
-            const vector = event.vector ?? await embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, event.text, language, 'document');
+            // undefined auto-embeds; an explicit null means "no vector" and skips the provider.
+            const vector = event.vector !== undefined
+                ? event.vector
+                : await embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, event.text, language, 'document', persistent_cache);
+            const result = import_transaction().run(() => {
             const result = engine.ingest({
                 ...event,
                 world: event.world ?? cfg.default_world,
@@ -414,7 +543,6 @@ export function create_memory(config: memory_config = {}): long_memory {
                 translation_provenance,
                 enable_transliteration: cfg.enable_transliteration,
             });
-            for (const node of result.changed_nodes) traces.set(node.id, result);
             if (store) {
                 store.transaction(() => {
                     store.persist_ingest(result);
@@ -438,14 +566,19 @@ export function create_memory(config: memory_config = {}): long_memory {
                         const fact = engine.worlddb.get(ref);
                         if (fact) store.save_grounded_fact(fact);
                     }
+                    store.save_placements(engine.worlds.placement_history_list());
                     if (cfg.enable_cold_log) store.append_cold_log(event, event.id, event.at);
+                    apply_retention();
                 });
             }
+            return result;
+            });
+            for (const node of result.changed_nodes) traces.set(node.id, result);
             return result;
         },
         async recall(query) {
             ensure_open();
-            const now = query.now ?? Date.now();
+            const now = query.now ?? clock();
             const mode = query.mode ?? 'strict';
             if (mode === 'historical') {
                 return historical_recall({
@@ -456,7 +589,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                     world_id: query.world_id,
                     entity_names: query.entity_names,
                     permission_context: query.permission_context,
-                }, { ...deps(), supersedes_edges: engine.graph.edge_list() });
+                }, { ...deps(), supersedes_edges: engine.graph.edges_of_type('supersedes') });
             }
             if (mode === 'world_grounded') {
                 return grounded_recall({
@@ -467,37 +600,64 @@ export function create_memory(config: memory_config = {}): long_memory {
                     min_source_reliability: query.min_source_reliability,
                     grounding_threshold: query.grounding_threshold ?? cfg.grounding_threshold,
                     permission_context: query.permission_context,
-                }, { ...deps(), worlddb: engine.worlddb, grounds_edges: engine.graph.edge_list() });
+                }, { ...deps(), worlddb: engine.worlddb, grounds_edges: engine.graph.edges_of_type('grounds') });
             }
             const query_language = detect_language(query.text).language;
-            const vector = query.vector ?? await embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, query.text, query_language, 'query');
+            const vector = query.vector !== undefined
+                ? query.vector
+                : await embed(cfg.embedding_provider, multilingual_embeddings, embedding_cache, query.text, query_language, 'query', persistent_cache);
             if (mode === 'associative') {
-                return associative_recall({
+                const result = associative_recall({
                     text: query.text, now, at: query.at, world_id: query.world_id,
                     entity_names: query.entity_names, vector, k: query.k,
                     token_budget: query.token_budget ?? cfg.max_context_tokens,
                     min_confidence: query.min_confidence,
                     permission_context: query.permission_context,
-                }, { ...deps(), edges: engine.graph.edge_list() }, recall_policy);
+                }, {
+                    ...deps(),
+                    edges: engine.graph.edge_view(),
+                    refers_to_edges: engine.graph.edges_of_type('refers_to'),
+                    supersedes_edges: engine.graph.edges_of_type('supersedes'),
+                }, recall_policy);
+                recall_stats.packets++;
+                recall_stats.estimated_tokens_omitted += result.context.estimated_tokens_omitted;
+                return result;
             }
-            return strict_recall({
+            const result = strict_recall({
                 text: query.text, now, at: query.at, world_id: query.world_id,
                 entity_names: query.entity_names, vector, k: query.k,
                 token_budget: query.token_budget ?? cfg.max_context_tokens,
                 min_confidence: query.min_confidence ?? cfg.strict_confidence_threshold,
                 permission_context: query.permission_context,
             }, deps());
+            recall_stats.packets++;
+            recall_stats.estimated_tokens_omitted += result.context.estimated_tokens_omitted;
+            recall_stats.superseded_session_turns_filtered += engine.index.count_readable_archived(result.trace.selected_worlds, { now, permission_context: query.permission_context });
+            for (const candidate of result.trace.candidates) {
+                if (candidate.accepted) continue;
+                const node = engine.graph.get_node(candidate.id);
+                if (!node || node.metadata.project_event_kind !== 'session_turn' || !can_access_node(node, { now, permission_context: query.permission_context }).allowed) continue;
+                if (candidate.reasons.includes('superseded')) recall_stats.superseded_session_turns_filtered++;
+                else recall_stats.other_session_turns_filtered++;
+            }
+            return result;
         },
         async explain(id) {
             ensure_open();
-            const edges = engine.graph.edge_list();
             return {
                 id,
                 node: engine.graph.get_node(id) ?? store?.load_node(id) ?? null,
-                incoming_edges: edges.filter((edge) => edge.to === id),
-                outgoing_edges: edges.filter((edge) => edge.from === id),
+                incoming_edges: engine.graph.incoming_edges(id),
+                outgoing_edges: engine.graph.outgoing_edges(id),
                 ingest: traces.get(id) ?? null,
             };
+        },
+        async loadNode(id) {
+            ensure_open();
+            return engine.graph.get_node(id) ?? store?.load_node(id) ?? null;
+        },
+        async getNode(id) {
+            return api.loadNode(id);
         },
         async getWorld(id) {
             ensure_open();
@@ -526,28 +686,117 @@ export function create_memory(config: memory_config = {}): long_memory {
             ensure_open();
             return historical_recall({
                 text: params.text ?? '',
-                now: params.now ?? Date.now(),
+                now: params.now ?? clock(),
                 valid_time: params.valid_time,
                 recorded_time: params.recorded_time,
                 world_id: params.world_id,
                 project_id: params.project_id,
                 entity_names: params.entity_names,
                 permission_context: params.permission_context,
-            }, { ...deps(), supersedes_edges: engine.graph.edge_list() });
+            }, { ...deps(), supersedes_edges: engine.graph.edges_of_type('supersedes') });
         },
-        async getStats() {
+        async getStats(permission_context) {
+            const memory_cache_lookups = embedding_cache.hits + embedding_cache.misses;
+            const persistent_cache_lookups = persistent_stats.hits + persistent_stats.misses;
+            let nodes = engine.graph.node_count();
+            let edges = engine.graph.edge_count();
+            let worlds = engine.worlds.world_list().length;
+            let entities = engine.resolver.entity_list().length;
+            if (permission_context) {
+                const at = clock();
+                const visible = new Set<string>();
+                for (const node of engine.graph.node_list()) {
+                    if (can_access_node(node, { now: at, permission_context }).allowed) visible.add(node.id);
+                }
+                nodes = visible.size;
+                edges = engine.graph.edge_list().filter((edge) => visible.has(edge.from) && visible.has(edge.to)).length;
+                const projects = new Set(permission_context.project_ids ?? []);
+                const visible_worlds = engine.worlds.world_list().filter((world) => {
+                    if (projects.size === 0) return true;
+                    const project = typeof world.metadata.project_id === 'string' ? world.metadata.project_id : null;
+                    return project === null || projects.has(project);
+                });
+                worlds = visible_worlds.length;
+                const world_ids = new Set(visible_worlds.map((world) => world.id));
+                entities = engine.resolver.entity_list().filter((entity) => entity.world_ids.some((id) => world_ids.has(id))).length;
+            }
             return {
                 store: cfg.store,
-                nodes: engine.graph.node_count(),
-                edges: engine.graph.edge_count(),
-                worlds: engine.worlds.world_list().length,
-                entities: engine.resolver.entity_list().length,
-                grounded_facts: engine.graph.node_list().filter((node) => node.world.zone === 'exocortex').length,
+                nodes,
+                edges,
+                worlds,
+                entities,
+                grounded_facts: engine.worlddb.size?.() ?? 0,
                 working_memory: engine.working.size,
                 cold_log_enabled: cfg.enable_cold_log,
                 consolidation_enabled: cfg.enable_consolidation,
                 closed,
+                efficiency: {
+                    scope: 'instance_lifetime' as const,
+                    context: { ...context_stats },
+                    recall: { ...recall_stats },
+                    archived_session_turns: engine.index.archived_session_turns,
+                    embedding_cache: {
+                        memory_hits: embedding_cache.hits,
+                        memory_misses: embedding_cache.misses,
+                        persistent_hits: persistent_stats.hits,
+                        persistent_misses: persistent_stats.misses,
+                        hit_rate: memory_cache_lookups === 0 ? null : embedding_cache.hits / memory_cache_lookups,
+                        persistent_hit_rate: persistent_cache_lookups === 0 ? null : persistent_stats.hits / persistent_cache_lookups,
+                    },
+                },
             };
+        },
+        recordContextSavings(estimated_tokens_omitted) {
+            context_stats.packets++;
+            context_stats.estimated_tokens_omitted += Math.max(0, estimated_tokens_omitted);
+        },
+        async getSpaceQuota() {
+            ensure_open();
+            if (!store) throw new Error('space quotas require a SQLite store');
+            return { ...store.get_space_quota(), ...store.get_space_usage() };
+        },
+        async exportSpaceRecords(options) {
+            ensure_open();
+            if (!store) throw new Error('space export requires a SQLite store');
+            if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 1000) throw new Error('export limit must be between 1 and 1000');
+            const at = clock();
+            const allowed = (node: HydroNode) => options.unrestricted === true || can_access_node(node, { now: at, permission_context: options.permission_context }).allowed;
+            const node_page = options.node_done ? { items: [], has_more: false, next_cursor: null } : store.export_nodes_page(options.node_after ?? 0, options.limit);
+            const provenance = node_page.items.flatMap(({ node }) =>
+                allowed(node) ? [{ node_id: node.id, provenance: node.provenance, connector_provenance: node.metadata.connector_provenance ?? null }] : []);
+            const next_node_after = node_page.has_more ? node_page.next_cursor : null;
+            const audit_page = options.audit_done ? { items: [], has_more: false } : store.export_audit_page(options.audit_after ?? 0, options.limit);
+            const audit_node_ids = new Set<string>();
+            for (const entry of audit_page.items) for (const id of entry.affected_node_ids) audit_node_ids.add(id);
+            const audit_nodes = new Map(store.load_nodes_by_ids([...audit_node_ids]).map((node) => [node.id, node]));
+            const audit = audit_page.items.flatMap((entry) => {
+                const readable = entry.affected_node_ids.every((id) => {
+                    const node = audit_nodes.get(id);
+                    return node !== undefined && allowed(node);
+                });
+                return readable ? [{ id: entry.audit_id, kind: entry.edge_type, at: entry.at, affected_node_ids: entry.affected_node_ids }] : [];
+            });
+            const next_audit_after = audit_page.has_more ? audit_page.items.at(-1)?.audit_id ?? null : null;
+            return { provenance, audit, next_node_after, next_audit_after };
+        },
+        async setSpaceQuota(quota) {
+            assert_importable();
+            if (!store) throw new Error('space quotas require a SQLite store');
+            for (const value of [quota.memories, quota.embeddings]) {
+                if (value !== null && (!Number.isSafeInteger(value) || value < 0)) throw new Error('space quota must be a non-negative integer or null');
+            }
+            store.set_space_quota(quota);
+        },
+        async getConnectorCursor(key) {
+            ensure_open();
+            if (!store) return structuredClone(connector_cursors.get(key) ?? null);
+            return store.get_connector_cursor(key) ?? null;
+        },
+        async setConnectorCursor(key, cursor) {
+            assert_importable();
+            if (!store) { connector_cursors.set(key, structuredClone(cursor)); return; }
+            store.set_connector_cursor(key, cursor);
         },
         async recallMultilingual(query) {
             ensure_open();
@@ -572,11 +821,8 @@ export function create_memory(config: memory_config = {}): long_memory {
             // The import transaction is synchronous, so embed before entering it, as ingest() does.
             const vectors = new Map<(typeof plan.nodes_to_create)[number], number[] | null>();
             for (const node of plan.nodes_to_create) vectors.set(node, node.vector !== undefined ? node.vector : await embed_import_content(node.content));
-            return import_transaction().run(() => {
-                const before_nodes = new Set(engine.graph.node_list().map((node) => node.id));
-                const before_edges = new Set(engine.graph.edge_list().map((edge) => edge.id));
-                const before_worlds = new Set(engine.worlds.world_list().map((world) => world.id));
-                const before_entities = new Set(engine.resolver.entity_list().map((entity) => entity.id));
+            const pending_traces = new Map<string, IngestResult>();
+            const outcome = import_transaction().run(() => {
                 const nodes_to_persist = new Map<string, HydroNode>();
                 const edges_to_persist = new Map<string, HydroEdge>();
                 const touched_world_ids = new Set<string>();
@@ -584,6 +830,8 @@ export function create_memory(config: memory_config = {}): long_memory {
                 const touched_fact_refs = new Set<string>();
                 const created_node_ids = new Set<string>();
                 const created_edge_ids = new Set<string>();
+                const created_world_ids = new Set<string>();
+                const created_entity_ids = new Set<string>();
                 const sketch_operations: MemorySketchOperation[] = [];
                 const touch_world_path = (world_id: string) => {
                     for (const world of engine.worlds.get_world_path(world_id)) touched_world_ids.add(world.id);
@@ -594,24 +842,37 @@ export function create_memory(config: memory_config = {}): long_memory {
                     for (const id of result.diff.created_node_ids) created_node_ids.add(id);
                     for (const id of result.diff.created_edge_ids) created_edge_ids.add(id);
                     for (const id of result.diff.world_ids) touch_world_path(id);
-                    for (const entity of result.diff.resolved_entities) touched_entity_ids.add(entity.id);
+                    for (const entity of result.diff.resolved_entities) {
+                        touched_entity_ids.add(entity.id);
+                        if (entity.action === 'created' || entity.action === 'candidate') created_entity_ids.add(entity.id);
+                    }
                     for (const ref of result.diff.worlddb_refs) touched_fact_refs.add(ref);
                     sketch_operations.push(...sketch_operations_for(result));
                 };
-                const root = engine.worlds.world_list().find((world) => world.parent_world_id === null);
+                const existing_worlds = engine.worlds.world_list();
+                const root = existing_worlds.find((world) => world.parent_world_id === null);
                 if (!root) throw new Error('connector import requires a root world');
+                const worlds_by_id = new Map(existing_worlds.map((world) => [world.id, world]));
+                const worlds_by_connector = new Map<string, World>();
+                for (const world of existing_worlds) {
+                    const connector_id = world.metadata.connector_id;
+                    const connector_key = world.metadata.connector_key;
+                    if (typeof connector_id !== 'string' || typeof connector_key !== 'string') continue;
+                    const map_key = connector_world_key(connector_id, connector_key);
+                    if (!worlds_by_connector.has(map_key)) worlds_by_connector.set(map_key, world);
+                }
                 const world_ids = new Map<string, string>();
                 const pending_worlds = [...plan.worlds_to_create];
                 while (pending_worlds.length) {
                     const next = pending_worlds.findIndex((world) => world.parent_key === null || world_ids.has(world.parent_key));
                     if (next < 0) throw new Error('connector plan has an unresolved or cyclic world parent');
                     const world = pending_worlds.splice(next, 1)[0];
-                    const existing = engine.worlds.world_list().find((item) =>
-                        item.metadata.connector_id === plan.connector_id && item.metadata.connector_key === world.key);
+                    const map_key = connector_world_key(plan.connector_id, world.key);
+                    const existing = worlds_by_connector.get(map_key);
                     const parent_id = world.parent_key
                         ? world_ids.get(world.parent_key) as string
                         : world.parent_world_id ?? root.id;
-                    if (!engine.worlds.get_world(parent_id)) throw new Error(`connector world ${world.key} references unknown parent ${parent_id}`);
+                    if (!worlds_by_id.has(parent_id)) throw new Error(`connector world ${world.key} references unknown parent ${parent_id}`);
                     const created = existing ?? engine.worlds.create_child_world(parent_id, {
                         name: world.name,
                         zone: world.zone,
@@ -620,16 +881,22 @@ export function create_memory(config: memory_config = {}): long_memory {
                         at: world.created_at,
                     });
                     world_ids.set(world.key, created.id);
-                    if (!existing) touch_world_path(created.id);
+                    if (!existing) {
+                        created_world_ids.add(created.id);
+                        worlds_by_connector.set(map_key, created);
+                        worlds_by_id.set(created.id, created);
+                        touch_world_path(created.id);
+                    }
                 }
                 for (const mention of plan.entities_to_resolve) {
                     const resolved = engine.resolver.resolve(mention);
                     touched_entity_ids.add(resolved.entity.id);
+                    if (resolved.action === 'created' || resolved.action === 'candidate') created_entity_ids.add(resolved.entity.id);
                 }
                 const node_ids = new Map<string, string>();
                 for (const node of plan.nodes_to_create) {
-                    const world_id = world_ids.get(node.world_key) ?? engine.worlds.world_list().find((world) =>
-                        world.metadata.connector_id === plan.connector_id && world.metadata.connector_key === node.world_key)?.id;
+                    const world_id = world_ids.get(node.world_key)
+                        ?? worlds_by_connector.get(connector_world_key(plan.connector_id, node.world_key))?.id;
                     if (!world_id) throw new Error(`connector node ${node.key} references unknown world ${node.world_key}`);
                     const result = engine.ingest({
                         id: node.id,
@@ -666,7 +933,7 @@ export function create_memory(config: memory_config = {}): long_memory {
                         },
                         conflict_behavior: node.conflict_behavior ?? 'auto',
                     });
-                    traces.set(result.node.id, result);
+                    pending_traces.set(result.node.id, result);
                     collect_ingest(result);
                     node_ids.set(node.key, result.node.id);
                 }
@@ -733,19 +1000,27 @@ export function create_memory(config: memory_config = {}): long_memory {
                     nodes_to_persist.set(node.id, node);
                 }
                 for (const edge of explicit_edges) {
+                    const existed_before = engine.graph.get_edge(edge.id) !== undefined;
                     engine.graph.add_edge(edge);
                     const from = engine.graph.get_node(edge.from);
                     if (from) {
-                        engine.worlds.add_edge_to_world(from.world.world_id, edge.id);
+                        engine.worlds.add_edge_to_world(from.world.world_id, edge.id, { at: plan.recorded_at });
                         touch_world_path(from.world.world_id);
                     }
-                    if (!before_edges.has(edge.id)) {
+                    if (!existed_before) {
                         edges_to_persist.set(edge.id, edge);
                         created_edge_ids.add(edge.id);
                     }
                 }
                 if (store) store.transaction(() => {
                     store.save_batch([...nodes_to_persist.values()], [...edges_to_persist.values()]);
+                    if (nodes_to_persist.size) store.append_audit({
+                        edge_type: 'import',
+                        at: plan.recorded_at,
+                        affected_node_ids: [...nodes_to_persist.keys()],
+                        summary: 'import committed',
+                        audit_json: {},
+                    });
                     for (const world_id of touched_world_ids) {
                         const world = engine.worlds.get_world(world_id);
                         if (world) store.save_world(world, false);
@@ -767,16 +1042,20 @@ export function create_memory(config: memory_config = {}): long_memory {
                         const fact = engine.worlddb.get(ref);
                         if (fact) store.save_grounded_fact(fact);
                     }
+                    store.save_placements(engine.worlds.placement_history_list());
                     store.save_sketch_operations('global', sketch_operations, plan.recorded_at);
+                    apply_retention();
                 });
                 return {
                     plan_id: plan.sync_item_id,
-                    node_ids: engine.graph.node_list().filter((node) => !before_nodes.has(node.id)).map((node) => node.id),
-                    edge_ids: engine.graph.edge_list().filter((edge) => !before_edges.has(edge.id)).map((edge) => edge.id),
-                    world_ids: engine.worlds.world_list().filter((world) => !before_worlds.has(world.id)).map((world) => world.id),
-                    entity_ids: engine.resolver.entity_list().filter((entity) => !before_entities.has(entity.id)).map((entity) => entity.id),
+                    node_ids: [...created_node_ids],
+                    edge_ids: [...created_edge_ids],
+                    world_ids: [...created_world_ids],
+                    entity_ids: [...created_entity_ids],
                 };
             });
+            for (const [id, trace] of pending_traces) traces.set(id, trace);
+            return outcome;
         },
         async embedImportContent(content) {
             assert_importable();
@@ -785,7 +1064,7 @@ export function create_memory(config: memory_config = {}): long_memory {
         async runDecay(params = {}) {
             ensure_open();
             if (config.readonly === true) throw new Error('decay maintenance is unavailable in readonly mode');
-            const at = params.now ?? Date.now();
+            const at = params.now ?? clock();
             if (!Number.isFinite(at)) throw new Error('decay time must be finite');
             const limit = params.limit ?? 256;
             if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) throw new Error('decay limit must be an integer between 1 and 10000');
@@ -794,11 +1073,27 @@ export function create_memory(config: memory_config = {}): long_memory {
             const decay_world_ids = params.world_id === undefined
                 ? null
                 : new Set(engine.worlds.query_world_subtree(params.world_id).world_ids);
-            const candidates = engine.graph.node_list()
-                .filter((node) => decay_world_ids === null || decay_world_ids.has(node.world.world_id))
-                .filter((node) => params.after_id === undefined || node.id.localeCompare(params.after_id) > 0)
-                .sort((left, right) => left.id.localeCompare(right.id));
-            const batch = candidates.slice(0, limit);
+            let batch: HydroNode[];
+            let has_more: boolean;
+            let next_cursor: string | null;
+            if (store) {
+                const page = store.load_nodes_by_id_keyset({
+                    after_id: params.after_id,
+                    limit,
+                    world_ids: decay_world_ids === null ? null : [...decay_world_ids],
+                });
+                batch = page.nodes;
+                has_more = page.has_more;
+                next_cursor = page.has_more ? page.next_cursor : null;
+            } else {
+                const candidates = engine.graph.node_list()
+                    .filter((node) => decay_world_ids === null || decay_world_ids.has(node.world.world_id))
+                    .filter((node) => params.after_id === undefined || node.id.localeCompare(params.after_id) > 0)
+                    .sort((left, right) => left.id.localeCompare(right.id));
+                batch = candidates.slice(0, limit);
+                has_more = candidates.length > limit;
+                next_cursor = has_more ? batch.at(-1)?.id ?? null : null;
+            }
             const tiers: Record<decay_tier, number> = { hot: 0, warm: 0, cold: 0 };
             const changed: HydroNode[] = [];
             for (const node of batch) {
@@ -809,13 +1104,13 @@ export function create_memory(config: memory_config = {}): long_memory {
                     Math.abs(version.state.decay_rate - node.state.decay_rate) >= min_change) changed.push(version);
             }
             commit_node_versions(changed, { kind: 'decay', at, details: { tiers, scanned: batch.length } });
-            const complete = candidates.length <= limit;
+            const complete = !has_more;
             return {
                 at,
                 scanned: batch.length,
                 updated: changed.length,
                 node_ids: changed.map((node) => node.id),
-                next_cursor: complete ? null : batch.at(-1)?.id ?? null,
+                next_cursor: complete ? null : next_cursor,
                 complete,
                 tiers,
             };
@@ -825,7 +1120,7 @@ export function create_memory(config: memory_config = {}): long_memory {
             if (config.readonly === true) throw new Error('reinforcement is unavailable in readonly mode');
             const node = engine.graph.get_node(id);
             if (!node) throw new Error(`memory ${id} was not found`);
-            const at = params.at ?? Date.now();
+            const at = params.at ?? clock();
             const version = reinforce_node(node, at, params.amount, cfg.decay_policy);
             commit_node_versions([version], {
                 kind: 'reinforce',
@@ -834,9 +1129,75 @@ export function create_memory(config: memory_config = {}): long_memory {
             });
             return engine.graph.get_node(id) as HydroNode;
         },
+        async pruneAuditLog(options) {
+            assert_writable('audit retention');
+            validate_prune_options(options, 'audit_retention');
+            const effective = options ?? audit_retention;
+            if (!store || !effective) return { removed: 0 };
+            return { removed: store.prune_audit_log(effective) };
+        },
+        async pruneColdLogs(options) {
+            assert_writable('cold log retention');
+            validate_prune_options(options, 'cold_log_retention');
+            const effective = options ?? cold_log_retention;
+            if (!store || !effective) return { removed: 0 };
+            return { removed: store.prune_cold_logs(effective) };
+        },
+        async compactSketches(at) {
+            assert_writable('sketch compaction');
+            if (!store) return { pruned: 0, compacted: 0 };
+            const compact_at = at ?? clock();
+            if (!Number.isFinite(compact_at)) throw new Error('sketch compaction time must be finite');
+            return store.compact_sketch_states(compact_at);
+        },
+        async purgeNodes(node_ids) {
+            assert_writable('memory purge');
+            if (!store) throw new Error('memory purge requires a SQLite store');
+            if (!Array.isArray(node_ids)) throw new Error('purge node_ids must be an array');
+            for (const id of node_ids) {
+                if (typeof id !== 'string' || id.length === 0) throw new Error('purge node_ids must be non-empty strings');
+            }
+            const unique = [...new Set(node_ids)];
+            const purge_set = new Set(unique);
+            return store.transaction(() => {
+                const result = store!.purge_nodes(unique);
+                store!.append_audit({
+                    edge_type: 'purge',
+                    at: clock(),
+                    affected_node_ids: unique,
+                    summary: `purged ${result.nodes} nodes`,
+                    audit_json: { ...result, requested_node_ids: unique },
+                });
+                const graph_snapshot = engine.graph.snapshot();
+                const removed_edge_ids = new Set<string>();
+                for (const edge of graph_snapshot.edges.values()) {
+                    if (purge_set.has(edge.from) || purge_set.has(edge.to)) removed_edge_ids.add(edge.id);
+                }
+                for (const id of unique) graph_snapshot.nodes.delete(id);
+                for (const id of removed_edge_ids) graph_snapshot.edges.delete(id);
+                const world_snapshot = engine.worlds.snapshot();
+                for (const world of world_snapshot.worlds.values()) {
+                    world.node_refs = world.node_refs.filter((id) => !purge_set.has(id));
+                    world.edge_refs = world.edge_refs.filter((id) => !removed_edge_ids.has(id));
+                }
+                for (const id of unique) world_snapshot.primary_world_of.delete(id);
+                const placements_before = world_snapshot.placement_history.length;
+                world_snapshot.placement_history = world_snapshot.placement_history.filter((placement) => !purge_set.has(placement.node_id));
+                const placements = placements_before - world_snapshot.placement_history.length;
+                engine.graph.restore(graph_snapshot);
+                engine.worlds.restore(world_snapshot);
+                engine.index.restore(engine.index.snapshot().filter((node) => !purge_set.has(node.id)));
+                for (const id of unique) traces.delete(id);
+                return { ...result, placements };
+            });
+        },
         async close() {
             if (closed) return;
-            if (store && config.readonly !== true) store.save_sketch_state('global', engine.sketches);
+            if (store && config.readonly !== true) {
+                apply_retention();
+                store.save_placements(engine.worlds.placement_history_list());
+                store.save_sketch_state('global', engine.sketches);
+            }
             store?.close();
             closed = true;
         },

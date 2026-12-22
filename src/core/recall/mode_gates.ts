@@ -42,8 +42,12 @@ function is_expired(node: HydroNode, now: number): boolean {
     return false;
 }
 
+function array(value: unknown): readonly unknown[] {
+    return Array.isArray(value) ? value : [];
+}
+
 function has_source(node: HydroNode): boolean {
-    return node.provenance.source_trace.length > 0 || node.grounding.source_ids.length > 0;
+    return array(node.provenance?.source_trace).length > 0 || array(node.grounding?.source_ids).length > 0;
 }
 
 function grounding_of(node: HydroNode, ctx: GateContext): number {
@@ -59,28 +63,34 @@ function status_label(node: HydroNode): RecallLabel {
 export function can_access_node(node: HydroNode, ctx: GateContext): { allowed: boolean; reason: string | null } {
     const access = ctx.permission_context;
     if (access?.node_allowed && !access.node_allowed(node)) return { allowed: false, reason: 'node-specific access denied' };
-    const permission = node.contract.source_permission;
-    if (!permission || permission.scope === 'public') return { allowed: true, reason: null };
-    if (!access) return { allowed: false, reason: `permission context required for ${permission.scope}` };
-    if (permission.scope === 'private') return access.allow_private ? { allowed: true, reason: null } : { allowed: false, reason: 'private source permission denied' };
+    const permission = node.contract?.source_permission;
+    if (!permission) return { allowed: true, reason: null };
+    if (typeof permission !== 'object' || Array.isArray(permission)) return { allowed: false, reason: 'malformed source permission denied' };
+    if (permission.scope === 'public') return { allowed: true, reason: null };
+    if (!access) return { allowed: false, reason: `permission context required for ${String(permission.scope)}` };
+    if (permission.scope === 'private') return access.allow_private === true ? { allowed: true, reason: null } : { allowed: false, reason: 'private source permission denied' };
     if (permission.scope === 'user_only') {
-        return access.user_id && permission.user_ids.includes(access.user_id)
+        return access.user_id && array(permission.user_ids).includes(access.user_id)
             ? { allowed: true, reason: null }
             : { allowed: false, reason: 'user-only source permission denied' };
     }
     if (permission.scope === 'team') {
-        return (access.team_ids ?? []).some((id) => permission.team_ids.includes(id))
+        return array(access.team_ids).some((id) => array(permission.team_ids).includes(id))
             ? { allowed: true, reason: null }
             : { allowed: false, reason: 'team source permission denied' };
     }
     if (permission.scope === 'project') {
-        return (access.project_ids ?? []).some((id) => permission.project_ids.includes(id))
+        return array(access.project_ids).some((id) => array(permission.project_ids).includes(id))
             ? { allowed: true, reason: null }
             : { allowed: false, reason: 'project source permission denied' };
     }
-    return permission.source_id && (access.source_ids ?? []).includes(permission.source_id)
-        ? { allowed: true, reason: null }
-        : { allowed: false, reason: 'source-restricted permission denied' };
+    if (permission.scope === 'source_restricted') {
+        return typeof permission.source_id === 'string' && permission.source_id.length > 0 && array(access.source_ids).includes(permission.source_id)
+            ? { allowed: true, reason: null }
+            : { allowed: false, reason: 'source-restricted permission denied' };
+    }
+    // Unknown or malformed scopes fail closed instead of falling through to a broader rule.
+    return { allowed: false, reason: 'unknown source permission scope denied' };
 }
 
 

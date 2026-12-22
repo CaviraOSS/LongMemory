@@ -14,6 +14,7 @@
 
 
 import type { GroundedFact } from '../grounding/exocortex.js';
+import { hash_canonical } from '../hash/content_hash.js';
 import { clamp01, memory_utility } from '../math/utility.js';
 import type { Contradiction } from '../types/contradiction.js';
 import type { HydroNode } from '../types/hydro_node.js';
@@ -64,6 +65,14 @@ function pattern_key(node: HydroNode, procedural: boolean): string {
     return kept.join(' ');
 }
 
+export const MAX_CONSOLIDATION_GROUP_SIZE = 64;
+
+export function consolidation_group_key(node: HydroNode): string | null {
+    if (node.facets.episodic === null) return null;
+    const kind = procedure_re.test(node.content.canonical) ? 'procedural' : 'semantic';
+    return `${kind}:${pattern_key(node, kind === 'procedural')}`;
+}
+
 function lexical_coherence(nodes: readonly HydroNode[]): number {
     if (nodes.length < 2) return 1;
     const sets = nodes.map((node) => new Set(tokens(node.content.canonical)));
@@ -111,10 +120,30 @@ export function consolidation_signals(
     return { repetition, salience, grounding, utility, confidence, contradiction, noise, score };
 }
 
+function by_observed_desc(left: HydroNode, right: HydroNode): number {
+    return right.temporal.observed_at - left.temporal.observed_at || left.id.localeCompare(right.id);
+}
+
+function by_id(left: HydroNode, right: HydroNode): number {
+    return left.id.localeCompare(right.id);
+}
+
+/** Stable identity for a derived memory: kind + pattern key + sorted source ids, never timing. */
+export function derived_memory_id(pattern: Pick<ConsolidationPattern, 'id' | 'kind' | 'sources'>): string {
+    const source_ids = pattern.sources.map((node) => node.id).sort();
+    return `node:${hash_canonical(['consolidation-derived', pattern.kind, pattern.id, ...source_ids])}`;
+}
+
+export function newest_observed_node(nodes: readonly HydroNode[]): HydroNode {
+    return [...nodes].sort(by_observed_desc)[0];
+}
+
+export function ordered_sources(nodes: readonly HydroNode[]): HydroNode[] {
+    return [...nodes].sort(by_id);
+}
+
 function best_statement(nodes: readonly HydroNode[]): string {
-    return [...nodes]
-        .sort((left, right) => right.temporal.observed_at - left.temporal.observed_at)[0]
-        ?.content.summary ?? '';
+    return newest_observed_node(nodes)?.content.summary ?? '';
 }
 
 function repeated_patterns(
@@ -123,12 +152,12 @@ function repeated_patterns(
 ): ConsolidationPattern[] {
     const min = Math.max(2, ctx.min_repetitions ?? 2);
     const groups = new Map<string, { kind: 'semantic' | 'procedural'; nodes: HydroNode[] }>();
-    for (const node of nodes) {
-        if (node.facets.episodic === null) continue;
-        const kind = procedure_re.test(node.content.canonical) ? 'procedural' : 'semantic';
-        const key = `${kind}:${pattern_key(node, kind === 'procedural')}`;
+    for (const node of [...nodes].sort(by_id)) {
+        const key = consolidation_group_key(node);
+        if (key === null) continue;
+        const kind = key.startsWith('procedural:') ? 'procedural' : 'semantic';
         const group = groups.get(key) ?? { kind, nodes: [] };
-        group.nodes.push(node);
+        if (group.nodes.length < MAX_CONSOLIDATION_GROUP_SIZE) group.nodes.push(node);
         groups.set(key, group);
     }
 
@@ -144,7 +173,7 @@ function repeated_patterns(
             fact: null,
         });
     }
-    return out;
+    return out.sort((left, right) => left.id.localeCompare(right.id));
 }
 
 function reflection_patterns(
@@ -152,7 +181,7 @@ function reflection_patterns(
     contradictions: readonly Contradiction[],
 ): ConsolidationPattern[] {
     const by_id = new Map(nodes.map((node) => [node.id, node]));
-    const pending = contradictions.filter((item) => !item.resolved);
+    const pending = contradictions.filter((item) => !item.resolved).sort((left, right) => left.id.localeCompare(right.id));
     const seen = new Set<string>();
     const out: ConsolidationPattern[] = [];
 
@@ -169,7 +198,7 @@ function reflection_patterns(
                 if (!member_ids.has(item.node_b)) { member_ids.add(item.node_b); changed = true; }
             }
         }
-        const sources = [...member_ids].map((id) => by_id.get(id)).filter((node): node is HydroNode => node !== undefined);
+        const sources = [...member_ids].sort().map((id) => by_id.get(id)).filter((node): node is HydroNode => node !== undefined);
         if (sources.length < 2) continue;
         out.push({
             id: `reflection:${[...member_ids].sort().join(':')}`,
@@ -189,7 +218,8 @@ function corrected_patterns(
 ): ConsolidationPattern[] {
     const by_id = new Map(nodes.map((node) => [node.id, node]));
     return corrections.flatMap((item) => {
-        const sources = item.source_memory_ids
+        const sources = [...new Set(item.source_memory_ids)]
+            .sort()
             .map((id) => by_id.get(id))
             .filter((node): node is HydroNode => node !== undefined);
         if (sources.length === 0) return [];
@@ -218,5 +248,5 @@ export function detect_consolidation_patterns(
         ...repeated_patterns(nodes, ctx),
         ...reflection_patterns(nodes, contradictions),
         ...corrected_patterns(nodes, ctx.world_corrections ?? []),
-    ];
+    ].sort((left, right) => left.id.localeCompare(right.id));
 }

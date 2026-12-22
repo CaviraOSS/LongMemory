@@ -34,3 +34,16 @@ Security fixes target the latest release line. Older releases may receive guidan
 - Review connector import plans and keep destructive external writes disabled.
 
 Secrets must never be committed to `.env`, plugin artifacts, benchmark reports, or session imports.
+
+## Supply chain
+
+- CI and release validation install with `--frozen-lockfile` from the committed
+  `pnpm-lock.yaml` and dashboard `package-lock.json`.
+- The CI `audit` job runs `pnpm audit --audit-level=high` and
+  `npm --prefix dashboard audit --audit-level=high`; high-severity advisories
+  block merges.
+- Transitive security pins live in `pnpm-workspace.yaml` `overrides`, and install
+  scripts are allowlisted through `allowBuilds`. Review both when adding
+  dependencies and remove pins once upstream ranges are fixed.
+- Release packaging checks (`pnpm release:package`) verify the tarball contains no
+  test artifacts.

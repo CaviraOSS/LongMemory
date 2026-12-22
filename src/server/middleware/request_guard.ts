@@ -37,8 +37,9 @@ const hostname_of = (value: string): string | null => {
 const allowed_hostnames = (config: server_config): Set<string> => {
     const names = new Set(['localhost', '127.0.0.1', '::1']);
     const bound = hostname_of(config.host);
-    if (bound) names.add(bound);
+    if (bound && bound !== '0.0.0.0' && bound !== '::') names.add(bound);
     for (const origin of config.allowed_origins) {
+        if (origin === '*') continue;
         const name = hostname_of(origin);
         if (name) names.add(name);
     }
@@ -58,11 +59,9 @@ const origin_allowed = (origin: string, host: string | undefined, config: server
 
 export function assert_request_claims(request: IncomingMessage, config: server_config): void {
     const host = header(request, 'host');
-    if (is_loopback_host(config.host)) {
-        const name = host ? hostname_of(host) : null;
-        if (!name || !allowed_hostnames(config).has(name)) {
-            throw new api_error(403, 'invalid_host', 'The request Host is not served by this local LongMemory instance');
-        }
+    const name = host ? hostname_of(host) : null;
+    if (!name || !allowed_hostnames(config).has(name)) {
+        throw new api_error(403, 'invalid_host', 'The request Host is not served by this LongMemory instance');
     }
     const origin = header(request, 'origin');
     if (origin === undefined) return;

@@ -54,6 +54,14 @@ export type space_catalog_config = {
     memory: Omit<memory_config, 'store' | 'db_path' | 'tenant_id' | 'user_id' | 'readonly'>;
     legacy?: { user_id: string; display_name?: string; team_ids?: readonly string[]; memory?: long_memory };
     env?: NodeJS.ProcessEnv;
+    memory_cache_size?: number;
+};
+
+type memory_cache_entry = {
+    memory: long_memory;
+    refs: number;
+    last_used: number;
+    evicted: boolean;
 };
 
 // Must match control_db's id pattern: `team:` is reserved for team partitions, so a malformed
@@ -66,11 +74,17 @@ const is_space_id = (id: string): boolean =>
 export class space_catalog {
     private readonly config: space_catalog_config;
     private readonly control: control_db | null;
-    private readonly memories = new Map<string, long_memory>();
+    private readonly memories = new Map<string, memory_cache_entry>();
+    private readonly live_memories = new Set<long_memory>();
+    private readonly closing_memories = new WeakMap<long_memory, Promise<void>>();
+    private readonly spaces_cache = new WeakMap<catalog_identity, space_descriptor[]>();
+    private readonly memory_cache_size: number;
+    private clock = 0;
 
     constructor(config: space_catalog_config) {
         this.config = config;
         this.control = config.control;
+        this.memory_cache_size = Math.max(1, config.memory_cache_size ?? 32);
         // Personal and team partitions share the (tenant_id, user_id) key space. control_db already
         // rejects a personal partition containing ':', so legacy mode must uphold the same rule or a
         // team space could share a store with the personal space and leak memory across them.
@@ -122,6 +136,8 @@ export class space_catalog {
     }
 
     spaces(identity: catalog_identity): space_descriptor[] {
+        const cached = this.spaces_cache.get(identity);
+        if (cached) return [...cached];
         const spaces: space_descriptor[] = [{
             id: 'personal',
             kind: 'personal',
@@ -138,7 +154,8 @@ export class space_catalog {
             seen.add(membership.team_id);
             spaces.push(this.team_space(membership));
         }
-        return spaces;
+        this.spaces_cache.set(identity, spaces);
+        return [...spaces];
     }
 
     space(identity: catalog_identity, id: string): space_descriptor | null {
@@ -185,15 +202,46 @@ export class space_catalog {
             framework: null,
             read_only: space.role === 'viewer' || this.config.readonly === true,
             allowed_tools: create_tool_allowlist(),
+            allow_private: space.kind === 'personal',
         };
     }
 
-    memory_for(space: space_descriptor): long_memory {
-        // Legacy servers already own a memory instance. Reusing it keeps one SQLite connection
-        // per process and preserves the caller's lifecycle (the server closes it, not the catalog).
-        if (this.config.legacy?.memory && space.id === 'personal') return this.config.legacy.memory;
+    private legacy_memory(space: space_descriptor): long_memory | null {
+        return this.config.legacy?.memory && space.id === 'personal' ? this.config.legacy.memory : null;
+    }
+
+    private close_memory(memory: long_memory): Promise<void> {
+        const existing = this.closing_memories.get(memory);
+        if (existing) return existing;
+        const closing = memory.close();
+        this.closing_memories.set(memory, closing);
+        return closing;
+    }
+
+    private evict_one(): void {
+        let oldest: { partition: string; entry: memory_cache_entry } | null = null;
+        for (const [partition, candidate] of this.memories) {
+            if (!oldest || candidate.last_used < oldest.entry.last_used) oldest = { partition, entry: candidate };
+        }
+        if (!oldest) return;
+        this.memories.delete(oldest.partition);
+        if (oldest.entry.refs > 0) {
+            // An in-flight request still holds this engine; close it when the last pin is released.
+            oldest.entry.evicted = true;
+            return;
+        }
+        this.live_memories.delete(oldest.entry.memory);
+        void this.close_memory(oldest.entry.memory).catch(() => undefined);
+    }
+
+    private entry_for(space: space_descriptor): memory_cache_entry | null {
+        if (this.legacy_memory(space)) return null;
         const cached = this.memories.get(space.partition);
-        if (cached) return cached;
+        if (cached) {
+            cached.last_used = ++this.clock;
+            return cached;
+        }
+        while (this.memories.size >= this.memory_cache_size) this.evict_one();
         const memory = create_memory({
             ...this.config.memory,
             store: 'sqlite',
@@ -202,14 +250,46 @@ export class space_catalog {
             user_id: space.partition,
             readonly: this.config.readonly,
         });
-        this.memories.set(space.partition, memory);
-        return memory;
+        const entry: memory_cache_entry = { memory, refs: 0, last_used: ++this.clock, evicted: false };
+        this.memories.set(space.partition, entry);
+        this.live_memories.add(memory);
+        return entry;
+    }
+
+    memory_for(space: space_descriptor): long_memory {
+        // Legacy servers already own a memory instance. Reusing it keeps one SQLite connection
+        // per process and preserves the caller's lifecycle (the server closes it, not the catalog).
+        const legacy = this.legacy_memory(space);
+        if (legacy) return legacy;
+        return this.entry_for(space)!.memory;
+    }
+
+    // Pin a partition engine for the duration of one runtime so LRU eviction cannot close it mid-request.
+    retain(space: space_descriptor): { memory: long_memory; release(): void } {
+        const legacy = this.legacy_memory(space);
+        if (legacy) return { memory: legacy, release: () => undefined };
+        const entry = this.entry_for(space)!;
+        entry.refs++;
+        let released = false;
+        return {
+            memory: entry.memory,
+            release: () => {
+                if (released) return;
+                released = true;
+                entry.refs = Math.max(0, entry.refs - 1);
+                if (entry.evicted && entry.refs === 0) {
+                    this.live_memories.delete(entry.memory);
+                    void this.close_memory(entry.memory).catch(() => undefined);
+                }
+            },
+        };
     }
 
     async close(): Promise<void> {
-        const memories = [...this.memories.values()];
         this.memories.clear();
-        await Promise.all(memories.map((memory) => memory.close()));
+        const memories = [...this.live_memories];
+        this.live_memories.clear();
+        await Promise.all(memories.map((memory) => this.close_memory(memory).catch(() => undefined)));
     }
 
     private team_space(membership: control_membership): space_descriptor {

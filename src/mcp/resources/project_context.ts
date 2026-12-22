@@ -16,7 +16,7 @@ import { ResourceTemplate as resource_template } from '@modelcontextprotocol/sdk
 import type { McpServer as mcp_server_sdk } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { mcp_runtime } from '../runtime.js';
 import { project_resource_schema } from '../schemas/resource_schemas.js';
-import { resolve_project } from '../security/permissions.js';
+import { asset_access_for, resolve_project } from '../security/permissions.js';
 import { json_resource, missing_project_resource, variable } from './common.js';
 
 export function register_project_context_resource(server: mcp_server_sdk, runtime: mcp_runtime): void {
@@ -35,7 +35,11 @@ export function register_project_context_resource(server: mcp_server_sdk, runtim
         }
         return json_resource(uri, {
             project_id,
-            ...await manager.getProjectContext(project_id, 'current project work', 2048),
+            ...await manager.getProjectContext(
+                project_id, 'current project work', 2048,
+                runtime.access.agent_id ?? undefined, runtime.access.framework ?? undefined,
+                asset_access_for(runtime.access),
+            ),
             space: runtime.space.id,
             space_label: runtime.space.label,
         });

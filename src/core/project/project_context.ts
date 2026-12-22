@@ -97,6 +97,7 @@ export async function get_project_context_packet(memory: long_memory, project: P
         contradictions: packet.contradictions,
         suggested_next_steps: packet.suggested_next_steps,
     }));
+    const initial_fixed_tokens = fixed_tokens();
     if (fixed_tokens() > token_budget) {
         const text_limit = Math.floor(token_budget / 4);
         packet.project_summary = fit_text(packet.project_summary, text_limit);
@@ -135,10 +136,15 @@ export async function get_project_context_packet(memory: long_memory, project: P
         }
         packet.project_summary = summary.slice(0, low).join('');
     }
-    let used = fixed_tokens();
-    for (const conflict of recalled.contradictions) {
+    const retained_fixed_tokens = fixed_tokens();
+    let omitted_tokens = Math.max(0, initial_fixed_tokens - retained_fixed_tokens);
+    let used = retained_fixed_tokens;
+    for (const [index, conflict] of recalled.contradictions.entries()) {
         const cost = count_tokens(JSON.stringify(conflict));
-        if (used + cost > token_budget) break;
+        if (used + cost > token_budget) {
+            omitted_tokens += recalled.contradictions.slice(index).reduce((total, item) => total + count_tokens(JSON.stringify(item)), 0);
+            break;
+        }
         packet.contradictions.push(conflict);
         used += cost;
     }
@@ -147,6 +153,7 @@ export async function get_project_context_packet(memory: long_memory, project: P
     if (asset_loadout && packet.asset_loadout) {
         for (const item of asset_loadout.selected) {
             if (used + item.estimated_tokens > token_budget) {
+                omitted_tokens += item.estimated_tokens;
                 packet.asset_loadout.excluded.push({ asset_id: item.asset.asset_id, reason: 'project context token budget exceeded' });
                 continue;
             }
@@ -158,14 +165,14 @@ export async function get_project_context_packet(memory: long_memory, project: P
     }
     for (const match of skill_matches) {
         const cost = count_tokens(JSON.stringify(match));
-        if (used + cost > token_budget) continue;
+        if (used + cost > token_budget) { omitted_tokens += cost; continue; }
         packet.matched_skills.push(match);
         used += cost;
     }
     const selected: project_recalled_memory[] = [];
     for (const memory_item of packet.retrieved_memories) {
         const cost = count_tokens(memory_item.node.content.summary || memory_item.node.content.raw);
-        if (used + cost > token_budget) continue;
+        if (used + cost > token_budget) { omitted_tokens += cost; continue; }
         selected.push(memory_item);
         used += cost;
     }
@@ -175,5 +182,6 @@ export async function get_project_context_packet(memory: long_memory, project: P
     packet.relevant_files = packet.relevant_files.filter((file) => selected_ids.has(file.memory_id));
     packet.debug_trace.tokens_used = used;
     packet.debug_trace.within_budget = used <= token_budget;
+    memory.recordContextSavings?.(omitted_tokens);
     return packet;
 }

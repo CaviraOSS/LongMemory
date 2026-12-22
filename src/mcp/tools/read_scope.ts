@@ -32,7 +32,21 @@ export function scoped_project(runtime: mcp_runtime, project_id: string): Promis
 // Every all-space read retrieves independently, so each space gets an equal share of the
 // caller's budget instead of each spending the whole budget and overrunning the total.
 export function per_space_budget(budget: number, space_count: number): number {
-    return space_count > 0 ? Math.max(64, Math.floor(budget / space_count)) : budget;
+    return space_count > 0 ? Math.max(1, Math.floor(budget / space_count)) : budget;
+}
+
+// Run independent all-space reads with bounded concurrency while preserving input order.
+export async function map_bounded<T, R>(items: readonly T[], limit: number, run: (item: T, index: number) => Promise<R>): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+        while (next < items.length) {
+            const index = next++;
+            results[index] = await run(items[index], index);
+        }
+    });
+    await Promise.all(workers);
+    return results;
 }
 
 // A recalled memory as recall replies carry it: its id and score, not the full record. In
@@ -166,6 +180,6 @@ export function merge_scoped_recall(results: scoped_recall_entry[], budget: numb
         item_count: total_item_count,
         evidence: total_evidence,
         bundled_items: total_bundled_items,
-        within_budget: total_within_budget,
+        within_budget: total_within_budget && total_tokens_used <= budget,
     };
 }

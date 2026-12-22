@@ -16,22 +16,33 @@
 import type { configured_embedding_provider, embedding_context, embedding_provider_config, embedding_provider_dependencies } from './types.js';
 import { create_named_embedding_provider, synthetic_embedding_provider } from './providers.js';
 import { normalize_embedding_vector } from './utility.js';
+import { createHash } from 'node:crypto';
+
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export class fallback_embedding_provider implements configured_embedding_provider {
     readonly name: string;
     readonly dimension: number;
-    constructor(private readonly providers: configured_embedding_provider[], private readonly logger: (message: string) => void = () => {}) {
+    constructor(private readonly providers: configured_embedding_provider[], private readonly logger: (message: string) => void = () => {}, private readonly identities: string[] = providers.map((provider) => provider.name)) {
         if (!providers.length) throw new Error('embedding fallback stack requires at least one provider');
         this.name = providers.map((provider) => provider.name).join(' -> ');
         this.dimension = providers[0].dimension;
     }
+    private cache_key(index: number, text: string, context?: embedding_context): string {
+        return digest(JSON.stringify([this.identities[index], this.dimension, context?.purpose ?? 'document', context?.language ?? '', digest(text)]));
+    }
     async embed(text: string, context?: embedding_context): Promise<number[]> {
         const failures: string[] = [];
-        for (const provider of this.providers) {
+        for (const [index, provider] of this.providers.entries()) {
             try {
-                const vector = await provider.embed(text, context);
-                if (failures.length) this.logger(`embedding fallback selected ${provider.name} after ${failures.join('; ')}`);
-                return normalize_embedding_vector(vector, this.dimension);
+                const normalized = text.normalize('NFC');
+                const key = this.cache_key(index, normalized, context);
+                const cached = context?.cache?.get(key);
+                if (cached) { if (index > 0) context?.on_fallback?.(); return cached; }
+                const vector = normalize_embedding_vector(await provider.embed(normalized, context), this.dimension);
+                try { context?.cache?.set(key, vector); } catch { /* Cache failures must not fail embedding. */ }
+                if (failures.length) { context?.on_fallback?.(); this.logger(`embedding fallback selected ${provider.name} after ${failures.join('; ')}`); }
+                return vector;
             } catch (error) {
                 failures.push(`${provider.name}: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -40,13 +51,29 @@ export class fallback_embedding_provider implements configured_embedding_provide
     }
     async embed_many(texts: string[], context?: embedding_context): Promise<number[][]> {
         const failures: string[] = [];
-        for (const provider of this.providers) {
+        for (const [index, provider] of this.providers.entries()) {
             try {
-                const vectors = provider.embed_many
-                    ? await provider.embed_many(texts, context)
-                    : await Promise.all(texts.map((text) => provider.embed(text, context)));
-                if (failures.length) this.logger(`embedding fallback selected ${provider.name} after ${failures.join('; ')}`);
-                return vectors.map((vector) => normalize_embedding_vector(vector, this.dimension));
+                const normalized = texts.map((text) => text.normalize('NFC'));
+                const keys = normalized.map((text) => this.cache_key(index, text, context));
+                const values = new Map<string, number[]>();
+                const missing = new Map<string, string>();
+                keys.forEach((key, row) => {
+                    const cached = context?.cache?.get(key);
+                    if (cached) values.set(key, cached);
+                    else missing.set(key, normalized[row]);
+                });
+                const pending = [...missing.entries()];
+                const fetched = pending.length === 0 ? [] : provider.embed_many
+                    ? await provider.embed_many(pending.map(([, text]) => text), context)
+                    : await Promise.all(pending.map(([, text]) => provider.embed(text, context)));
+                if (fetched.length !== pending.length) throw new Error('embedding provider returned the wrong number of vectors');
+                pending.forEach(([key], row) => {
+                    const vector = normalize_embedding_vector(fetched[row], this.dimension);
+                    values.set(key, vector);
+                    try { context?.cache?.set(key, vector); } catch { /* Cache is optional. */ }
+                });
+                if (failures.length) { context?.on_fallback?.(); this.logger(`embedding fallback selected ${provider.name} after ${failures.join('; ')}`); }
+                return keys.map((key) => [...values.get(key)!]);
             } catch (error) {
                 failures.push(`${provider.name}: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -81,6 +108,7 @@ export function create_embedding_stack(config: embedding_provider_config, depend
     const logger = dependencies.logger ?? (() => {});
     if (config.tier === 'fast' || config.tier === 'hybrid') return new synthetic_embedding_provider(config.dimension);
     const names = [...new Set([config.provider, ...config.fallback])];
-    const semantic = new fallback_embedding_provider(names.map((name) => create_named_embedding_provider(name, config, dependencies)), logger);
+    const identities = names.map((name) => JSON.stringify([name, config[`${name}_model` as keyof embedding_provider_config] ?? null, config[`${name}_base_url` as keyof embedding_provider_config] ?? (name === 'ollama' ? config.ollama_url : name === 'local' ? config.local_url : name === 'aws' ? config.aws_region : null)]));
+    const semantic = new fallback_embedding_provider(names.map((name) => create_named_embedding_provider(name, config, dependencies)), logger, identities);
     return config.tier === 'smart' ? new smart_embedding_provider(semantic) : semantic;
 }

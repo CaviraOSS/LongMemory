@@ -51,3 +51,134 @@ test('a listed synthetic fallback still answers during an outage and says so', a
     assert.equal(vector.length, 8);
     assert.match(messages.join('\n'), /embedding fallback selected synthetic/);
 });
+
+test('SQLite embedding cache survives reopening and separates model and purpose', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createMemory } = await import('../create_memory.js');
+    const dir = mkdtempSync(join(tmpdir(), 'lm-embedding-cache-'));
+    const db_path = join(dir, 'memory.db');
+    let requests = 0;
+    const fetcher: typeof fetch = async () => { requests++; return Response.json({ embeddings: [[1, 2, 3, 4, 5, 6, 7, 8]] }); };
+    const config = load_embedding_environment(ollama_env('none'))!;
+    const make = (model: string) => createMemory({ store: 'sqlite', db_path, embedding_dimension: 8, embedding_provider: create_embedding_stack({ ...config, ollama_model: model }, { fetch: fetcher }) });
+    try {
+        let memory = make('first');
+        await memory.embedImportContent('café');
+        await memory.embedImportContent('cafe\u0301');
+        assert.equal(requests, 1);
+        await memory.close();
+        memory = make('first');
+        await memory.embedImportContent('café');
+        assert.equal(requests, 1);
+        await memory.recall({ text: 'café', mode: 'strict' });
+        assert.equal(requests, 2);
+        await memory.close();
+        memory = make('second');
+        await memory.embedImportContent('café');
+        assert.equal(requests, 3);
+        await memory.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('batch cache deduplicates inputs and retains separate provider results', async () => {
+    const { fallback_embedding_provider } = await import('./stack.js');
+    const values = new Map<string, number[]>();
+    const cache = { get: (key: string) => values.get(key) ?? null, set: (key: string, value: number[]) => { values.set(key, value); } };
+    let calls = 0;
+    let batches = 0;
+    const provider = { name: 'test', dimension: 2, embed: async () => [1, 0], embed_many: async (texts: string[]) => { batches++; calls += texts.length; return texts.map(() => [1, 0]); } };
+    const stack = new fallback_embedding_provider([provider]);
+    assert.equal((await stack.embed_many(['alpha', 'alpha', 'beta'], { cache })).length, 3);
+    assert.equal(calls, 2);
+    await stack.embed_many(['beta', 'alpha'], { cache });
+    assert.equal(calls, 2);
+    assert.equal(batches, 1);
+});
+
+test('memory retries the primary after caching a fallback result', async () => {
+    const { createMemory } = await import('../create_memory.js');
+    const { fallback_embedding_provider } = await import('./stack.js');
+    let online = false;
+    const primary = { name: 'primary', dimension: 2, embed: async () => { if (!online) throw new Error('offline'); return [1, 0]; } };
+    const fallback = { name: 'fallback', dimension: 2, embed: async () => [0, 1] };
+    const memory = createMemory({ embedding_dimension: 2, embedding_provider: new fallback_embedding_provider([primary, fallback]) });
+    try {
+        assert.deepEqual(await memory.embedImportContent('recovery'), [0, 1]);
+        online = true;
+        assert.deepEqual(await memory.embedImportContent('recovery'), [1, 0]);
+    } finally { await memory.close(); }
+});
+
+test('cached fallback does not prevent retrying a recovered primary provider', async () => {
+    const { fallback_embedding_provider } = await import('./stack.js');
+    const values = new Map<string, number[]>();
+    const cache = { get: (key: string) => values.get(key) ?? null, set: (key: string, value: number[]) => { values.set(key, value); } };
+    let online = false;
+    const primary = { name: 'primary', dimension: 2, embed: async () => { if (!online) throw new Error('offline'); return [1, 0]; } };
+    const fallback = { name: 'fallback', dimension: 2, embed: async () => [0, 1] };
+    const stack = new fallback_embedding_provider([primary, fallback]);
+    assert.deepEqual(await stack.embed('test', { cache }), [0, 1]);
+    online = true;
+    assert.deepEqual(await stack.embed('test', { cache }), [1, 0]);
+});
+
+test('stats report actual in-memory and persistent embedding cache hits', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createMemory } = await import('../create_memory.js');
+    const dir = mkdtempSync(join(tmpdir(), 'lm-cache-stats-'));
+    const config = load_embedding_environment(ollama_env('none'))!;
+    let calls = 0;
+    const fetcher: typeof fetch = async () => { calls++; return Response.json({ embeddings: [[1,2,3,4,5,6,7,8]] }); };
+    const create = () => createMemory({ store: 'sqlite', db_path: join(dir, 'db'), embedding_dimension: 8, embedding_provider: create_embedding_stack(config, { fetch: fetcher }) });
+    try {
+        let memory = create();
+        await memory.embedImportContent('release artifact');
+        await memory.embedImportContent('release artifact');
+        assert.equal((await memory.getStats()).efficiency.embedding_cache.memory_hits, 1);
+        await memory.close();
+        memory = create();
+        await memory.embedImportContent('release artifact');
+        const stats = (await memory.getStats()).efficiency.embedding_cache;
+        assert.equal(stats.persistent_hits, 1);
+        assert.equal(stats.hit_rate, 0);
+        assert.equal(stats.persistent_hit_rate, 1);
+        assert.ok(stats.hit_rate !== null && stats.hit_rate >= 0 && stats.hit_rate <= 1);
+        assert.ok(stats.persistent_hit_rate !== null && stats.persistent_hit_rate >= 0 && stats.persistent_hit_rate <= 1);
+        assert.equal(calls, 1);
+        await memory.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('persistent embedding cache evicts old entries per space and remains readable in readonly mode', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createMemory } = await import('../create_memory.js');
+    const Database = (await import('better-sqlite3')).default;
+    const dir = mkdtempSync(join(tmpdir(), 'lm-cache-bound-'));
+    const db_path = join(dir, 'db');
+    const config = load_embedding_environment(ollama_env('none'))!;
+    let requests = 0;
+    const fetcher: typeof fetch = async () => { requests++; return Response.json({ embeddings: [[1,2,3,4,5,6,7,8]] }); };
+    const make = (user_id: string, readonly = false) => createMemory({ store: 'sqlite', db_path, user_id, readonly, embedding_cache_size: 2, embedding_dimension: 8, embedding_provider: create_embedding_stack(config, { fetch: fetcher }) });
+    try {
+        let memory = make('alice');
+        for (const text of ['alpha', 'beta', 'gamma']) await memory.recall({ text, mode: 'strict' });
+        await memory.close();
+        const other = make('bob');
+        await other.embedImportContent('alice unrelated');
+        await other.close();
+        const db = new Database(db_path, { readonly: true });
+        try { assert.deepEqual(db.prepare('SELECT user_id, count(*) AS count FROM embedding_cache GROUP BY user_id ORDER BY user_id').all(), [{ user_id: 'alice', count: 2 }, { user_id: 'bob', count: 1 }]); } finally { db.close(); }
+        memory = make('alice', true);
+        await memory.recall({ text: 'beta', mode: 'strict' });
+        assert.equal(requests, 4);
+        await memory.recall({ text: 'alpha', mode: 'strict' });
+        assert.equal(requests, 5);
+        await memory.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});

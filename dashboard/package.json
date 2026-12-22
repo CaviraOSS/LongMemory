@@ -1,6 +1,6 @@
 {
   "name": "longmemory",
-  "version": "1.2.0",
+  "version": "2.1.5",
   "private": true,
   "scripts": {
     "dev": "next dev",

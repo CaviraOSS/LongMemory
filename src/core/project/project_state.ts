@@ -18,7 +18,7 @@ import type { Connector } from '../connectors/connector.js';
 import type { HydroNode } from '../types/hydro_node.js';
 import type { ProjectWorld, project_source_summary, project_world_kind } from './project_world.js';
 
-export type project_event_kind = 'architecture' | 'decision' | 'requirement' | 'goal' | 'constraint' | 'task' | 'bug' | 'failure' | 'preference' | 'convention' | 'deployment' | 'risk' | 'question' | 'reference' | 'agent_state' | 'session_turn' | 'code_fact' | 'manual_fact' | 'skill' | 'asset';
+export type project_event_kind = 'architecture' | 'decision' | 'requirement' | 'goal' | 'constraint' | 'task' | 'bug' | 'failure' | 'preference' | 'convention' | 'deployment' | 'risk' | 'question' | 'reference' | 'agent_state' | 'session_turn' | 'session_summary' | 'code_fact' | 'manual_fact' | 'skill' | 'asset';
 
 export type project_event = {
     id?: string;
@@ -99,6 +99,8 @@ export class project_state {
     readonly deployment_nodes = new Set<string>();
     readonly skill_nodes = new Set<string>();
     readonly session_nodes = new Set<string>();
+    private readonly active_session_by_node = new Map<string, string>();
+    private readonly active_sessions = new Map<string, Set<string>>();
     readonly asset_nodes = new Set<string>();
     agent: agent_continuity_state = {
         last_active_task: null, current_plan: [], pending_questions: [], files_touched: [], proposed_changes: [],
@@ -117,7 +119,32 @@ export class project_state {
         else this.sync_reports[prior] = kept;
     }
 
+    active_session_turn_count(session_id: string): number {
+        return this.active_sessions.get(session_id)?.size ?? 0;
+    }
+
+    active_session_turn_ids(session_id: string): readonly string[] {
+        return [...(this.active_sessions.get(session_id) ?? [])];
+    }
+
+    mark_session_archived(node_id: string): void {
+        const session_id = this.active_session_by_node.get(node_id);
+        if (session_id === undefined) return;
+        this.active_session_by_node.delete(node_id);
+        const nodes = this.active_sessions.get(session_id)!;
+        nodes.delete(node_id);
+        if (nodes.size === 0) this.active_sessions.delete(session_id);
+    }
+
     record(node: HydroNode, event: project_event, event_id: string, replaced = false): void {
+        this.mark_session_archived(node.id);
+        if (event.kind === 'session_turn' && typeof node.metadata.session_id === 'string' && node.state.status === 'active' && node.temporal.superseded_at === null) {
+            const session_id = node.metadata.session_id;
+            this.active_session_by_node.set(node.id, session_id);
+            let nodes = this.active_sessions.get(session_id);
+            if (!nodes) { nodes = new Set(); this.active_sessions.set(session_id, nodes); }
+            nodes.add(node.id);
+        }
         const topic = event.topic ?? event.kind;
         const at = event.at ?? node.temporal.recorded_at;
         const valid_from = node.temporal.valid_from;

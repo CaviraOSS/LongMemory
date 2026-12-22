@@ -473,8 +473,64 @@ try {
         assert.deepEqual(smoke.report.manifest.dataset_coverage?.smoke, { variant: 'smoke', selected: 11, total: 11 });
         assert.equal(smoke.report.manifest.ai.protocol_version, 2);
         assert.ok(markdown(smoke.report).includes('| smoke | smoke | 11 / 11 | 11 | 0 |'));
+        assert.equal(smoke.report.gates.passed, true, JSON.stringify(smoke.report.gates.checks.filter((check) => !check.passed)));
+        const smoke_provider = smoke.report.providers[0];
+        for (const name of ['max context tokens', 'search p95 latency ms', 'max search payload bytes', 'process rss bytes']) {
+            assert.ok(smoke.report.gates.checks.some((check) => check.name === name), `missing benchmark gate: ${name}`);
+        }
+        assert.ok(smoke_provider.resources.max_context_tokens <= smoke.report.manifest.context_token_budget);
+        assert.ok(smoke_provider.resources.max_search_payload_bytes <= 1_048_576);
+        assert.ok(smoke_provider.resources.rss_bytes <= 1_073_741_824);
     }
-    console.log('checks passed: evidence-first reader citations, limits, languages and cancellation; NVIDIA contract; recall, ingestion and evaluation regressions');
+    {
+        // Deterministic scaling/resource budget fixture with explicit vectors (no provider calls).
+        const scale_memory = create_memory({ store: 'memory', embedding_dimension: 4 });
+        try {
+            const scale_user = 'budget-scale-user';
+            const scale_count = 400;
+            const rss_before = process.memoryUsage().rss;
+            for (let index = 0; index < scale_count; index++) {
+                await scale_memory.ingest({
+                    user_id: scale_user,
+                    conversation_id: 'budget-session',
+                    world: 'budget-world',
+                    text: `Deterministic budget memory ${index}: project atlas milestone ${index} ships on day ${index % 30}.`,
+                    at: 1_000 + index,
+                    observed_at: 1_000 + index,
+                    vector: [Math.cos(index * 0.37), Math.sin(index * 0.37), Math.cos(index * 0.11), Math.sin(index * 0.11)],
+                });
+            }
+            const scale_stats = await scale_memory.getStats();
+            assert.ok(scale_stats.nodes >= scale_count, `scaling fixture ingested ${scale_stats.nodes} nodes`);
+            assert.ok(scale_stats.edges > 0, 'scaling fixture should create temporal edges');
+
+            const durations: number[] = [];
+            let max_recall_payload_bytes = 0;
+            for (let index = 0; index < 20; index++) {
+                const mode = index % 2 === 0 ? 'strict' : 'associative';
+                const started_at = performance.now();
+                const result = await scale_memory.recall({
+                    text: `project atlas milestone ${index * 17}`,
+                    mode,
+                    vector: [Math.cos(index * 0.37), Math.sin(index * 0.37), Math.cos(index * 0.11), Math.sin(index * 0.11)],
+                    now: 5_000,
+                    k: 8,
+                    token_budget: 2_048,
+                });
+                durations.push(performance.now() - started_at);
+                max_recall_payload_bytes = Math.max(max_recall_payload_bytes, Buffer.byteLength(JSON.stringify(result), 'utf8'));
+            }
+            const sorted = [...durations].sort((left, right) => left - right);
+            const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)];
+            const rss_delta = Math.max(0, process.memoryUsage().rss - rss_before);
+            assert.ok(p95 <= 1_000, `scaling fixture recall p95 ${p95.toFixed(1)} ms exceeds 1000 ms budget`);
+            assert.ok(max_recall_payload_bytes <= 1_048_576, `scaling fixture recall payload ${max_recall_payload_bytes} bytes exceeds 1 MiB budget`);
+            assert.ok(rss_delta <= 536_870_912, `scaling fixture RSS grew ${rss_delta} bytes beyond 512 MiB budget`);
+        } finally {
+            await scale_memory.close();
+        }
+    }
+    console.log('checks passed: evidence-first reader citations, limits, languages and cancellation; NVIDIA contract; recall, ingestion and evaluation regressions; deterministic resource budgets');
 } finally {
     await memory.close();
     remove(directory, { recursive: true, force: true });

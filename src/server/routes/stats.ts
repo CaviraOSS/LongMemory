@@ -9,10 +9,13 @@
  *  cavira oss (c) 2026  -  nullure (c) 2026
  *  ----------------------------------------------------------
  *  file  : src/server/routes/stats.ts
- *  usage : implements the LongMemory stats component
+ *  usage : reports instance statistics scoped to the authenticated project access
  */
 
-
+import { permission_context_for } from '../../mcp/security/permissions.js';
 import type { route_handler } from '../app.js';
 
-export const stats_route: route_handler = async ({ runtime }) => ({ data: await runtime.memory.getStats() });
+export const stats_route: route_handler = async ({ runtime }) => {
+    const permission_context = permission_context_for(runtime.access, { project_id: runtime.resolve_project_id() });
+    return { data: await runtime.memory.getStats(permission_context) };
+};

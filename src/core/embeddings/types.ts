@@ -17,7 +17,11 @@ import type { language_code } from '../i18n/language_detection.js';
 
 export type embedding_provider_name = 'openai' | 'gemini' | 'nvidia' | 'aws' | 'ollama' | 'local' | 'siray' | 'synthetic';
 export type embedding_tier = 'fast' | 'smart' | 'deep' | 'hybrid';
-export type embedding_context = { language?: language_code | string; purpose?: 'document' | 'query' };
+export type embedding_cache = {
+    get(key: string): number[] | null;
+    set(key: string, vector: number[]): void;
+};
+export type embedding_context = { language?: language_code | string; purpose?: 'document' | 'query'; cache?: embedding_cache; on_fallback?: () => void };
 
 export interface configured_embedding_provider {
     readonly name: string;
