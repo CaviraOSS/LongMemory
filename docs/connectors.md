@@ -195,6 +195,10 @@ PDF and email remain explicit mock/design connectors until page extraction and m
 
 ## GitHub mapping
 
+For file and folder listings, `github.listSources({ kinds: ['file'], limit: 50, cursor: '50' })` skips the first 50 matching files. Use a fixed ref to keep the tree stable between pages. Offsets must be non-negative safe integers written in decimal. GitHub REST endpoints such as issues use page numbers instead.
+
+A request combining repository or tree entries with REST results returns a single snapshot bounded by the requested limit. The transport returns no next cursor for this snapshot. Supplying a cursor for a mixed request or an invalid offset raises `invalid_cursor`. To traverse all results, list files and directories separately from each REST endpoint.
+
 The GitHub connector owns a deep GitHub transport internally:
 
 - Repository becomes a project world.

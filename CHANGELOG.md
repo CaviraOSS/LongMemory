@@ -20,6 +20,11 @@ the end of this file for historical context.
 
 ## [Unreleased]
 
+### Fixes
+
+- Fixed GitHub file and directory listings repeating the first page. Invalid
+  offsets and ambiguous mixed listing cursors now raise `invalid_cursor`.
+
 ## [2.1.4] - 2026-12-22
 
 ### Security
