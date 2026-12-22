@@ -20,6 +20,8 @@ the end of this file for historical context.
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-22
+
 ### Security
 
 - Cleared every reported dependency advisory (`pnpm audit`: 153 → 0, and
