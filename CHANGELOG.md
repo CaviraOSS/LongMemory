@@ -96,6 +96,9 @@ the end of this file for historical context.
 - RSS, Atom and sitemap connectors decode numeric character references
   (`&#039;`, `&#x2014;`) and `&apos;` in titles, links and summaries, which were
   shown as written.
+- A REST connector that reads a total (`total_path`) or item size (`fields.size`)
+  of 0 reports 0 instead of null, so an empty collection or a zero-byte item is
+  no longer shown as unknown.
 - A path parameter of the HTTP API whose percent escape does not decode, such as
   `/v1/explain/%E0%A4%A`, is answered with a 400 `validation_error` instead of
   a 500 `internal_error`.

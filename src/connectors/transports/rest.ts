@@ -56,6 +56,16 @@ const at = (value: unknown, path: string | undefined): any => {
     return path.split('.').filter(Boolean).reduce<any>((current, key) => current?.[key], value);
 };
 
+/** A number at path, or null when the path is unset or the value is missing or not a number; 0 stays 0. */
+const number_at = (value: unknown, path: string | undefined): number | null => {
+    if (!path) return null;
+    const found = at(value, path);
+    // Only a JSON number or a numeric string counts: Number(false) and Number([]) are 0 too.
+    if (typeof found !== 'number' && (typeof found !== 'string' || !found.trim())) return null;
+    const number = Number(found);
+    return Number.isFinite(number) ? number : null;
+};
+
 const string_at = (value: unknown, path: string | undefined, fallback = '') => {
     if (!path) return fallback;
     const found = at(value, path);
@@ -96,7 +106,7 @@ export class rest_transport extends connector_transport {
         return {
             items,
             next_cursor: string_at(payload, this.options.next_cursor_path) || null,
-            total: Number(at(payload, this.options.total_path)) || null,
+            total: number_at(payload, this.options.total_path),
             metadata: { response_headers: Object.fromEntries(response.headers.entries()) },
         };
     }
@@ -134,7 +144,7 @@ export class rest_transport extends connector_transport {
             uri,
             path: string_at(value, fields.path) || null,
             mime_type: string_at(value, fields.mime_type) || null,
-            size: Number(at(value, fields.size)) || null,
+            size: number_at(value, fields.size),
             created_at: string_at(value, fields.created_at) || null,
             updated_at: string_at(value, fields.updated_at) || null,
             etag: string_at(value, fields.etag) || null,
