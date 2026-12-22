@@ -14,6 +14,7 @@
 
 
 import type { GroundingSource } from '../grounding/exocortex.js';
+import { createHash } from 'node:crypto';
 import type { Contract } from '../types/contract.js';
 import type { EntityMention, EntityType } from '../types/entity.js';
 import type { FacetName } from '../types/facets.js';
@@ -100,6 +101,13 @@ const procedure_re = /\b(?:first|then|next|finally|step|procedure|workflow|to fi
 const reflection_re = /\b(?:I|we)\s+(?:realized|learned|noticed|think|believe|understand|reflected)\b[^.!?]*/gi;
 const preference_re = /\b(?:I|we)\s+(?:(?:now|also|really|especially|generally)\s+)*(?:prefer|like|love|dislike|hate)\b[^.!?]*/gi;
 
+// Entity context is only used to score how alike two mentions are. Storing digests keeps that
+// overlap intact without persisting the text of the memory that mentioned the entity.
+export function digest_context_tokens(tokens: readonly string[]): string[] {
+    return [...new Set(tokens.map((token) => token.trim().toLowerCase()).filter(Boolean)
+        .map((token) => createHash('sha256').update(token).digest('hex').slice(0, 16)))];
+}
+
 function infer_type(name: string): EntityType {
     if (/^(?:Berlin|Tokyo|Finland|Sweden|Germany|Rome|Kyoto)$/i.test(name)) return 'place';
     if (/^(?:Project|LongMemory)/i.test(name)) return 'project';
@@ -132,13 +140,14 @@ export function parse_perception(event: MemoryEvent, now = Date.now()): ParsedPe
             : claim.topic.replace(/:user(?=:|$)/i, `:${subject}`);
         return { ...claim, subject, topic };
     });
-    const context = event.text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+    const context = digest_context_tokens(event.text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
     const named_speaker = speaker && !/^(?:user|assistant|system|tool|function|speaker)$/i.test(speaker) ? speaker : null;
     const names = [...new Set([...(event.text.match(entity_re) ?? []), ...(named_speaker ? [named_speaker] : [])])];
     const entities: EntityMention[] = [
         ...names.map((name) => ({ name, type: infer_type(name), context, observed_at })),
         ...(event.entity_hints ?? []).map((hint) => ({
             ...hint,
+            ...(hint.context ? { context: digest_context_tokens(hint.context) } : {}),
             aliases: [...new Set(hint.aliases ?? [])],
             observed_at: hint.observed_at ?? observed_at,
             metadata: { ...hint.metadata, language, script: script.script, transliteration_aliases: event.enable_transliteration === false ? [] : transliteration_aliases([hint.name, ...(hint.aliases ?? [])], language) },

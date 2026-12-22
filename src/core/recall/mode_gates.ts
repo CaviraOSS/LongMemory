@@ -57,9 +57,10 @@ function status_label(node: HydroNode): RecallLabel {
 }
 
 export function can_access_node(node: HydroNode, ctx: GateContext): { allowed: boolean; reason: string | null } {
+    const access = ctx.permission_context;
+    if (access?.node_allowed && !access.node_allowed(node)) return { allowed: false, reason: 'node-specific access denied' };
     const permission = node.contract.source_permission;
     if (!permission || permission.scope === 'public') return { allowed: true, reason: null };
-    const access = ctx.permission_context;
     if (!access) return { allowed: false, reason: `permission context required for ${permission.scope}` };
     if (permission.scope === 'private') return access.allow_private ? { allowed: true, reason: null } : { allowed: false, reason: 'private source permission denied' };
     if (permission.scope === 'user_only') {

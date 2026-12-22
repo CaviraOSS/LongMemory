@@ -18,6 +18,7 @@ import type { IncomingMessage } from 'node:http';
 import type { catalog_identity, space_catalog } from '../../control/space_catalog.js';
 import type { server_config } from '../config.js';
 import { api_error } from './errors.js';
+import { assert_request_claims } from './request_guard.js';
 
 const equal = (left: string, right: string) => {
     const a = Buffer.from(left);
@@ -37,6 +38,7 @@ const header_value = (request: IncomingMessage, key: string): string | undefined
 };
 
 export async function authenticate(request: IncomingMessage, config: server_config, catalog: space_catalog): Promise<catalog_identity> {
+    assert_request_claims(request, config);
     const supplied = bearer(request);
     if (config.control_db_path) {
         if (!supplied) throw new api_error(401, 'unauthorized', 'A bearer token is required');
