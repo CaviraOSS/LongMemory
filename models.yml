@@ -31,6 +31,10 @@ providers:
         model: text-embedding-3-small
         dimensions: 1536
         environment: LONGMEMORY_SIRAY_EMBEDDING_MODEL
+    assetfeed:
+        model: assetfeed/assetfeed-embed-v1
+        dimensions: 1024
+        environment: LONGMEMORY_ASSETFEED_EMBEDDING_MODEL
     local:
         model: local-model
         environment: LONGMEMORY_LOCAL_EMBEDDING_MODEL
