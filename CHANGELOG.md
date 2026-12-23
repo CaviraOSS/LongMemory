@@ -18,6 +18,15 @@ All notable changes to LongMemory are documented here. The current project
 follows Semantic Versioning. The archived pre-rewrite releases are retained at
 the end of this file for historical context.
 
+## [Unreleased]
+
+### Fixes
+
+- GitHub sync stores later changes to an issue, pull request, release or
+  repository. An edited body was reported as unchanged, and a new comment or
+  a changed open issue count failed with "refusing identity or scope change"
+  on every later sync.
+
 ## [2.1.6] - 2026-12-24
 
 ### Security
