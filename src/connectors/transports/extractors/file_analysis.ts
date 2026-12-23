@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import type { file_analysis, file_role, source_symbol } from '../types.js';
+import { decode_entities, html_entities } from './entities.js';
 import { detect_language } from './language.js';
 
 const unique = (values: string[]) => [...new Set(values.map((value) => value.trim()).filter(Boolean))];
@@ -195,12 +196,13 @@ export function extract_text(path: string, data: Uint8Array, mime_type: string |
             blocked.lastIndex = cursor;
             if (end < 0) break;
         }
-        text = (cleaned + text.slice(cursor))
+        const plain = (cleaned + text.slice(cursor))
             .replace(/<br\s*\/?>/gi, '\n')
             .replace(/<\/p>|<\/div>|<\/h[1-6]>/gi, '\n')
-            .replace(/<[^<>]*>/g, ' ')
-            .replace(/&(nbsp|amp|lt|gt);/g, (entity) => ({ '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>' })[entity] ?? entity)
-            .replace(/[ \t]+/g, ' ')
+            .replace(/<[^<>]*>/g, ' ');
+        // After the tags are gone, so an escaped &lt;p&gt; stays in the text.
+        text = decode_entities(plain, html_entities)
+            .replace(/[ \t\u00a0]+/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
     }
