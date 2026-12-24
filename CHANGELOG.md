@@ -18,7 +18,7 @@ All notable changes to LongMemory are documented here. The current project
 follows Semantic Versioning. The archived pre-rewrite releases are retained at
 the end of this file for historical context.
 
-## [2.1.5.1] - 2026-12-24
+## [2.1.6] - 2026-12-24
 
 ### Security
 
