@@ -18,6 +18,18 @@ All notable changes to LongMemory are documented here. The current project
 follows Semantic Versioning. The archived pre-rewrite releases are retained at
 the end of this file for historical context.
 
+## [Unreleased]
+
+### Recall response size
+
+- MCP recall supports optional `k` (1–1000) to cap candidate hits and
+  `verbose: true` for full records and complete diagnostic traces without raw
+  vectors, preserving the compact default response shape.
+- CLI recall supports `--brief` for concise JSON and `--full` for its existing
+  detailed structure. CLI recall omits vectors by default unless
+  `--include-vectors` is passed.
+- CLI hits include observation dates; CLI and MCP share vector stripping helpers.
+
 ## [2.1.6] - 2026-12-24
 
 ### Security
