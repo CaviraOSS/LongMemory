@@ -26,6 +26,33 @@
 
 <a href="https://trendshift.io/repositories/15645?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-15645" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/15645/daily?language=TypeScript" alt="CaviraOSS%2FLongMemory | Trendshift" width="250" height="55"/></a>
 
+LongMemory is made possible by the support of our sponsors and partners.
+
+<table>
+  <tr>
+    <td align="center" width="280">
+      <a href="https://leaflow.net" target="_blank" rel="noopener">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://leaflow.net/badges/sponsored-en-dark.svg" />
+          <source media="(prefers-color-scheme: light)" srcset="https://leaflow.net/badges/sponsored-en-light.svg" />
+          <img alt="Sponsored by Leaflow" src="https://leaflow.net/badges/sponsored-en-light.svg" height="40" />
+        </picture>
+      </a>
+      <br /><sub>Infrastructure sponsorship</sub>
+    </td>
+    <td align="center" width="280">
+      <a href="https://bf16.ai" target="_blank" rel="noopener">
+        <img alt="Inference partner — bf16.ai" src="https://img.shields.io/badge/Inference%20partner-bf16.ai-8B5CF6?style=for-the-badge" height="40" />
+      </a>
+      <br /><sub>1M-context uncensored LLM API · zero data retention</sub>
+    </td>
+  </tr>
+</table>
+
+<p>
+  <sub>For sponsorship opportunities, contact <a href="mailto:nullure@cavira.app">nullure@cavira.app</a>.</sub>
+</p>
+
 LongMemory is a cognitive memory engine for LLM applications and autonomous agents.
 
 - Durable local-first storage with SQLite
@@ -532,37 +559,6 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), [
 LongMemory is licensed under the [Apache License 2.0](LICENSE). The separately
 published n8n community node uses MIT as required by n8n's strict package
 validator.
-
----
-
-## Sponsors
-
-LongMemory is made possible by the support of our sponsors and partners.
-
-<table>
-  <tr>
-    <td align="center" width="280">
-      <a href="https://leaflow.net" target="_blank" rel="noopener">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://leaflow.net/badges/sponsored-en-dark.svg" />
-          <source media="(prefers-color-scheme: light)" srcset="https://leaflow.net/badges/sponsored-en-light.svg" />
-          <img alt="Sponsored by Leaflow" src="https://leaflow.net/badges/sponsored-en-light.svg" height="40" />
-        </picture>
-      </a>
-      <br /><sub>Infrastructure sponsorship</sub>
-    </td>
-    <td align="center" width="280">
-      <a href="https://bf16.ai" target="_blank" rel="noopener">
-        <img alt="Inference partner — bf16.ai" src="https://img.shields.io/badge/Inference%20partner-bf16.ai-8B5CF6?style=for-the-badge" height="40" />
-      </a>
-      <br /><sub>1M-context uncensored LLM API · zero data retention</sub>
-    </td>
-  </tr>
-</table>
-
-<p align="center">
-  <sub>For sponsorship opportunities, contact <a href="mailto:nullure@cavira.app">nullure@cavira.app</a>.</sub>
-</p>
 
 ## Contributors
 
