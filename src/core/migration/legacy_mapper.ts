@@ -13,11 +13,12 @@
  */
 
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
-import { create_memory } from '../create_memory.js';
+import { create_memory, type memory_config } from '../create_memory.js';
 import { create_hydro_edge } from '../memory/durable_graph.js';
+import { project_memory } from '../project/project_memory.js';
 import { manual_provenance } from '../types/provenance.js';
 import { default_sqlite_store_factory, type MemoryStore } from '../store.js';
 import { clean_legacy_data } from './legacy_cleaner.js';
@@ -28,6 +29,7 @@ export type legacy_migration_options = {
     from: string;
     to: string;
     overwrite?: boolean;
+    memory_config?: Omit<memory_config, 'store' | 'db_path' | 'readonly'>;
 };
 
 const supported_relations = new Set(['contains', 'refers_to', 'same_as', 'supports', 'contradicts', 'supersedes', 'derived_from', 'grounds', 'semantic_shift']);
@@ -48,24 +50,34 @@ const relation_type = (value: string) => {
     return supported_relations.has(mapped) ? mapped : 'refers_to';
 };
 
-function open_migration_store(path: string, startup_integrity_check: boolean): MemoryStore {
+function open_migration_store(path: string, startup_integrity_check: boolean, readonly = false): MemoryStore {
     return default_sqlite_store_factory({
         path,
         tenant_id: 'default',
         user_id: 'default',
-        readonly: false,
-        file_must_exist: false,
+        readonly,
+        file_must_exist: readonly,
         startup_integrity_check,
         sketch_operation_compaction_threshold: 512,
         now: () => Date.now(),
     });
 }
 
-async function benchmark_migration(path: string, imported_node_ids: string[]): Promise<migration_benchmark_result> {
-    const store = open_migration_store(path, true);
+function clear_destination(path: string): void {
+    for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
+        rmSync(candidate, { force: true });
+    }
+}
+
+async function benchmark_migration(
+    path: string,
+    imported_node_ids: string[],
+    memory_config?: Omit<memory_config, 'store' | 'db_path' | 'readonly'>,
+): Promise<migration_benchmark_result> {
+    const store = open_migration_store(path, true, true);
     const integrity = store.check_integrity();
     store.close();
-    const memory = create_memory({ store: 'sqlite', db_path: path });
+    const memory = create_memory({ ...memory_config, store: 'sqlite', db_path: path, readonly: true });
     try {
         const stats = await memory.getStats();
         const hydration = imported_node_ids.length === 0 || (await memory.explain(imported_node_ids[0])).node !== null;
@@ -80,13 +92,18 @@ async function benchmark_migration(path: string, imported_node_ids: string[]): P
     }
 }
 
-async function copy_hydrograph(from: string, to: string, started_at: number): Promise<migration_report> {
+async function copy_hydrograph(
+    from: string,
+    to: string,
+    started_at: number,
+    memory_config?: Omit<memory_config, 'store' | 'db_path' | 'readonly'>,
+): Promise<migration_report> {
     const source = new Database(from, { readonly: true, fileMustExist: true });
     try { await source.backup(to); } finally { source.close(); }
-    const memory = create_memory({ store: 'sqlite', db_path: to });
+    const memory = create_memory({ ...memory_config, store: 'sqlite', db_path: to, readonly: true });
     const stats = await memory.getStats();
     await memory.close();
-    const store = open_migration_store(to, false);
+    const store = open_migration_store(to, false, true);
     const node_ids = store.load_nodes().map((node) => node.id);
     const edge_ids = store.load_edges().map((edge) => edge.id);
     const world_ids = store.load_worlds().map((world) => world.id);
@@ -110,7 +127,7 @@ async function copy_hydrograph(from: string, to: string, started_at: number): Pr
         contradictions_found: 0,
         skipped_records: [],
         errors: [],
-        benchmark_result: await benchmark_migration(to, node_ids),
+        benchmark_result: await benchmark_migration(to, node_ids, memory_config),
     };
 }
 
@@ -120,11 +137,18 @@ export async function migrate_legacy(options: legacy_migration_options): Promise
     const to = resolve(options.to);
     if (from === to) throw new Error('migration source and destination must differ');
     if (!existsSync(from)) throw new Error(`migration source not found: ${from}`);
-    if (existsSync(to) && !options.overwrite) throw new Error(`migration destination already exists: ${to}`);
+    if (existsSync(to)) {
+        if (statSync(to).isDirectory()) throw new Error(`migration destination is a directory: ${to}`);
+        if (!options.overwrite) throw new Error(`migration destination already exists: ${to} (pass --overwrite to replace an existing database)`);
+    }
     mkdirSync(dirname(to), { recursive: true });
     const read = read_legacy_source(from);
-    if (read.format === 'hydrograph') return copy_hydrograph(from, to, started_at);
+    if (read.format === 'hydrograph') {
+        if (options.overwrite) clear_destination(to);
+        return copy_hydrograph(from, to, started_at, options.memory_config);
+    }
     const clean = clean_legacy_data(read);
+    if (options.overwrite) clear_destination(to);
     const imported_node_ids = new Set<string>();
     const imported_edge_ids = new Set<string>();
     const world_ids = new Set<string>();
@@ -133,8 +157,14 @@ export async function migrate_legacy(options: legacy_migration_options): Promise
     const skipped = [...clean.skipped];
     const errors = [...clean.errors];
     let contradictions_found = 0;
-    const memory = create_memory({ store: 'sqlite', db_path: to, enable_consolidation: true });
+    const memory = create_memory({ ...options.memory_config, store: 'sqlite', db_path: to, enable_consolidation: true });
     try {
+        const projects = new project_memory({ memory, tenant_id: 'default', project_id: 'legacy-migration', name: 'Legacy migration' });
+        const document_worlds = new Map<string, string>();
+        for (const project_id of new Set(clean.records.map((item) => item.world))) {
+            const project = await projects.createProject({ tenant_id: 'default', project_id, name: project_id });
+            document_worlds.set(project_id, project.world_ids.documents);
+        }
         for (const item of clean.records) {
             try {
                 const result = await memory.ingest({
@@ -145,13 +175,13 @@ export async function migrate_legacy(options: legacy_migration_options): Promise
                     observed_at: item.observed_at,
                     valid_from: item.valid_from,
                     valid_to: item.valid_to,
-                    world: item.world,
+                    world_id: document_worlds.get(item.world),
                     tags: item.tags,
                     facet_hint: item.facet,
                     external: item.source !== null,
                     source: item.source ?? undefined,
                     contract: item.source ? undefined : { requires_grounding: false, source_required: false },
-                    metadata: item.metadata,
+                    metadata: { ...item.metadata, project_id: item.world, canonical_project: item.world },
                 });
                 node_by_source.set(item.source_id, result.node.id);
                 result.diff.created_node_ids.forEach((id) => imported_node_ids.add(id));
@@ -221,7 +251,7 @@ export async function migrate_legacy(options: legacy_migration_options): Promise
         contradictions_found,
         skipped_records: skipped,
         errors,
-        benchmark_result: await benchmark_migration(to, [...imported_node_ids]),
+        benchmark_result: await benchmark_migration(to, [...imported_node_ids], options.memory_config),
     };
     return report;
 }

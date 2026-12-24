@@ -238,7 +238,7 @@ longmemory migrate \
   --pretty
 ```
 
-Migration reads legacy SQLite, JSON, or JSONL memory; skips corrupt and duplicate records; maps useful records through `createMemory`; restores supported relations; and runs an integrity/hydration benchmark against the destination. Current Hydrograph databases use SQLite online backup. The command refuses to overwrite a destination or migrate a database onto itself.
+Migration reads legacy SQLite, JSON, or JSONL memory; skips corrupt and duplicate records; maps useful records through `createMemory` using your configured embedding settings; restores supported relations; and runs a read-only integrity/hydration benchmark against the destination. Current Hydrograph databases use SQLite online backup. The command refuses to migrate a database onto itself and refuses to overwrite an existing destination unless `--overwrite` is passed (which replaces the destination database and its `-wal`/`-shm` sidecars after validating the source).
 
 The detailed audit is returned on stdout and written to `--report`, or `<destination>.migration-report.json` by default. See [migration.md](migration.md) for supported fields, mapping rules, and report semantics.
 
