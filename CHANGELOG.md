@@ -18,6 +18,17 @@ All notable changes to LongMemory are documented here. The current project
 follows Semantic Versioning. The archived pre-rewrite releases are retained at
 the end of this file for historical context.
 
+## [2.1.5.1] - 2026-12-24
+
+### Security
+
+- Hardened the dashboard proxy against path-normalization bypasses: reject
+  `.`/`..` segments before and after URL construction and require a caller
+  bearer token on every proxied request.
+- Required `LONGMEMORY_API_KEY` for wildcard IPv6 binds (`::`); only true
+  loopback hosts (`127.x.x.x`, `localhost`, `::1`) are exempt from exposure
+  checks.
+
 ## [2.1.5] - 2026-12-22
 
 ### Audit remediation

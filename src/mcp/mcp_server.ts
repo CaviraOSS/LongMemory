@@ -50,7 +50,7 @@ import { register_who_am_i_tool } from './tools/who_am_i.js';
 import { register_list_spaces_tool } from './tools/list_spaces.js';
 
 export const mcp_server_name = 'longmemory-hydrograph';
-export const mcp_server_version = '2.1.5';
+export const mcp_server_version = '2.1.5.1';
 
 export type mcp_server_config = mcp_runtime_config & { runtime?: mcp_runtime };
 export type longmemory_mcp = { server: mcp_server_sdk; runtime: mcp_runtime };

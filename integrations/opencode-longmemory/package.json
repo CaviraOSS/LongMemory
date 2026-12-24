@@ -1,6 +1,6 @@
 {
   "name": "@caviraoss/opencode-longmemory",
-  "version": "2.1.5",
+  "version": "2.1.5.1",
   "description": "Automatic bounded LongMemory context for OpenCode.",
   "license": "Apache-2.0",
   "type": "module",
