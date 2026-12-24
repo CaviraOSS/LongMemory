@@ -74,12 +74,17 @@ function extract_table_claims(text: string): ExtractedClaim[] {
     return claims;
 }
 
+// An email address, or a URL without the punctuation that ends its sentence.
+const whole_token = /[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+|\b[a-z][a-z0-9+.-]{1,20}:\/\/\S*[^\s.!?,;:'")\]]/giu;
+// The period in 1.5, Node.js, config.yaml, .env or README.MD. A capital starts a new sentence, as in "done.Next".
+const inner_period = /(?<![.!?])\.(?=[\p{Ll}\p{N}_]|\p{Lu}{2})/gu;
+
 export function extract_claims(text: string): ExtractedClaim[] {
     const table_claims = extract_table_claims(text);
     const source_role = text.match(/^\s*(user|assistant|system|tool|function):\s*/i)?.[1].toLowerCase() ?? 'user';
     const prose = text.split(/\r?\n/).filter((line) => !line.trim().startsWith('|')).join('\n');
-    const protected_text = prose.replace(/[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, (email) => email.replaceAll('.', '<period>').replaceAll('!', '<exclaim>').replaceAll('?', '<question>'))
-        .replace(/(?<=\d)\.(?=\d)/g, '<period>').replace(/\b(Dr|Mr|Mrs|Ms|Prof|[A-Z])\./g, '$1<period>');
+    const protected_text = prose.replace(whole_token, (token) => token.replaceAll('.', '<period>').replaceAll('!', '<exclaim>').replaceAll('?', '<question>'))
+        .replace(inner_period, '<period>').replace(/\b(Dr|Mr|Mrs|Ms|Prof|[A-Z])\./g, '$1<period>');
     const lines = protected_text.split(/\n+/).reduce<string[]>((joined, line) => {
         const candidate = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/^\s*(?:user|assistant|system|tool|function):\s*/i, '').trim();
         const starts_claim = [preference, moved_location, location, copula, first_person, contact, mode_change].some((pattern) => pattern.test(candidate));
