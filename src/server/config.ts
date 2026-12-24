@@ -62,7 +62,8 @@ const bool_alias = (env: NodeJS.ProcessEnv, keys: string[], fallback: boolean) =
     throw new Error(`${keys[0]} must be true or false`);
 };
 
-// `::` and `0.0.0.0` are wildcard binds, not loopback: they accept traffic from every interface.
+// Only real loopback addresses: `127.x.x.x`, `localhost`, `::1`, and their IPv4-mapped forms.
+// `::`, `0.0.0.0` and other wildcard/routable binds must require an API key.
 export function is_loopback_host(host: string): boolean {
     const value = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
     if (!value) return false;

@@ -219,6 +219,16 @@ function forbidden(path: string) {
     return NextResponse.json({ error: 'forbidden', message: `Path "${path}" is not exposed through the dashboard proxy` }, { status: 403 })
 }
 
+// Reject URL-normalized paths that contain dot-segment traversal or suspicious chars.
+// Forward-slash nesting (e.g. /v1/recall) is fine — blocked by proxy_target_allowed.
+function normalized_path_safe(pathname: string): boolean {
+    const stripped = pathname.replace(/^\/+/, '')
+    if (!stripped) return true
+    if (/[\u005c\u0000-\u001f]/.test(stripped)) return false
+    if (stripped.split('/').some((segment) => segment === '.' || segment === '..')) return false
+    return true
+}
+
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) {
     const { path: parts = [] } = await ctx.params
     const authorization = authorization_bearer(req.headers.get('authorization'))
@@ -236,6 +246,8 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path?: string[] 
     if (segments) {
         const candidate = new URL(`${backend}/${segments.map(encodeURIComponent).join('/')}`)
         if (!proxy_target_allowed(candidate)) return forbidden(path)
+        // Defense in depth: reject after WHATWG URL normalization strips `. / ..` segments.
+        if (!normalized_path_safe(candidate.pathname)) return forbidden(path)
         target = candidate
     }
     try {
