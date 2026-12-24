@@ -119,6 +119,18 @@ test('paged document sync visits every page before synthesizing deletions', asyn
     });
 });
 
+test('html documents leave out script and style source but keep code samples', async () => {
+    await with_layout(async (_base, root) => {
+        writeFileSync(join(root, 'guide.html'), `<!DOCTYPE html><html><head>
+<style>body { color: red }</style><script>gtag('config', 'G-1')</script>
+<script type="application/ld+json">{"@type":"Article"}</script></head>
+<body><noscript>Enable JavaScript</noscript><h1>Setup</h1><p>Run the installer.</p>
+<pre><code>&lt;script src="app.js"&gt;&lt;/script&gt;</code></pre></body></html>`);
+        const document = await new document_transport({ root }).fetch('guide.html');
+        assert.equal(document.text, '# Setup\n\nRun the installer.\n\n```\n<script src="app.js"></script>\n```');
+    });
+});
+
 test('document transport forwards outbound and credential policy to extraction', async () => {
     await with_layout(async (_base, root) => {
         writeFileSync(join(root, 'clip.mp3'), 'audio-bytes');
