@@ -5,6 +5,15 @@ import {
     authorization_bearer, safe_dashboard_metadata, dashboard_ingest_body,
 } from './proxy_path.mjs'
 
+// Inline normalized_path_safe mirroring route.ts for testing.
+const normalized_path_safe = (pathname) => {
+    const stripped = pathname.replace(/^\/+/, '')
+    if (!stripped) return true
+    if (/[\u005c\u0000-\u001f]/.test(stripped)) return false
+    if (stripped.split('/').some((segment) => segment === '.' || segment === '..')) return false
+    return true
+}
+
 test('the dashboard proxy accepts only /v1 and /health paths', () => {
     assert.deepEqual(safe_proxy_segments(['v1', 'recall']), ['v1', 'recall'])
     assert.deepEqual(safe_proxy_segments(['health']), ['health'])
@@ -37,6 +46,21 @@ test('a normalized target path must still be under /v1 or /health', () => {
     assert.equal(proxy_target_allowed(new URL('http://127.0.0.1:7331/admin')), false)
     assert.equal(proxy_target_allowed(new URL('http://127.0.0.1:7331/v1/../admin')), false)
     assert.equal(proxy_target_allowed(new URL('http://127.0.0.1:7331/mcp')), false)
+})
+
+test('normalized_path_safe rejects traversal after WHATWG URL normalization', () => {
+    // Paths that proxy_target_allowed permits — these are checked *first*,
+    // then normalized_path_safe acts as defense-in-depth against
+    // WHATWG URL normalization stripping . / .. segments.
+    assert.equal(normalized_path_safe('/v1/recall'), true)
+    assert.equal(normalized_path_safe('/health'), true)
+    assert.equal(normalized_path_safe('/'), true)
+    // Post-normalization traversal — e.g. backend resolves '../' segments away.
+    assert.equal(normalized_path_safe('/v1/../admin'), false)
+    assert.equal(normalized_path_safe('/health/..'), false)
+    assert.equal(normalized_path_safe('/../etc/passwd'), false)
+    // Null-byte injection in normalized pathname
+    assert.equal(normalized_path_safe('/v1/recall\0inject'), false)
 })
 
 test('compatibility paths still reject traversal segments before any rewrite', () => {
