@@ -2,7 +2,7 @@
     "name": "openmemory-vscode",
     "displayName": "LongMemory",
     "description": "Native Hydrograph memory workflows for VS Code",
-    "version": "2.1.5",
+    "version": "2.1.5.1",
     "publisher": "nullure",
     "license": "Apache-2.0",
     "repository": {
