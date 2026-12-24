@@ -15,7 +15,7 @@ const write = (root, path, content) => {
 
 const fixture = (overrides = {}) => {
     const root = mkdtempSync(join(tmpdir(), 'longmemory-release-meta-'));
-    const version = overrides.version ?? '2.1.5';
+    const version = overrides.version ?? '2.1.5.1';
     const manifests = overrides.manifests ?? [
         'dashboard/package.json',
         'apps/vscode-extension/package.json',

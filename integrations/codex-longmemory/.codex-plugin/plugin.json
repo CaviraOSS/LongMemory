@@ -1,6 +1,6 @@
 {
   "name": "longmemory",
-  "version": "2.1.5",
+  "version": "2.1.5.1",
   "description": "Durable project memory, recall, decisions, tasks, and governed context for Codex and ChatGPT.",
   "author": {
     "name": "CaviraOSS",
