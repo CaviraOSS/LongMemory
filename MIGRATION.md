@@ -47,7 +47,7 @@ longmemory migrate \
   --report ./migration-report.json
 ```
 
-The migration command reads supported SQLite, JSON, and JSONL data, skips corrupt or duplicate records, maps records through the current immutable ingest pipeline, restores supported relations, and writes an audit report. It refuses to overwrite a destination or migrate a database onto itself.
+The migration command reads supported SQLite, JSON, and JSONL data, skips corrupt or duplicate records, maps records through the current immutable ingest pipeline using your configured embedding settings, restores supported relations, and writes an audit report. It refuses to migrate a database onto itself and refuses to overwrite an existing destination unless `--overwrite` is passed.
 
 ## Import agent sessions
 
