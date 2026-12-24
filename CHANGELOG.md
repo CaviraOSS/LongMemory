@@ -49,6 +49,33 @@ the end of this file for historical context.
   `--include-vectors` is passed.
 - CLI hits include observation dates; CLI and MCP share vector stripping helpers.
 
+### Migration and embedding configuration
+
+- Registered the documented `longmemory migrate` CLI command (`--from`, `--to`,
+  `--report`, `--overwrite`) and threaded configured embedding providers and
+  dimensions into legacy migration instead of defaulting to deterministic
+  vectors.
+- Added `--overwrite` support to `longmemory migrate` and destination cleanup
+  (removing the existing SQLite file plus `-wal`/`-shm` sidecars after source
+  validation) so callers can explicitly replace an existing non-empty
+  destination database; without `--overwrite`, existing destinations continue
+  to be rejected with a clear message.
+- Kept post-migration verification and Hydrograph backup inspection read-only
+  so verification does not rewrite persisted sketch dimensions, and mapped
+  legacy project/world identifiers into native LongMemory project document
+  worlds for project-scoped MCP recall.
+- Forwarded `LONGMEMORY_EMBEDDING_FALLBACK`, timeout/retry settings, and
+  `LONGMEMORY_OPENAI_BASE_URL` / `LONGMEMORY_OPENAI_EMBEDDING_MODEL` through
+  `docker-compose.yml`.
+- **Breaking behavior change (`LONGMEMORY_EMBEDDING_FALLBACK`):** setting
+  `LONGMEMORY_EMBEDDING_FALLBACK` (or `OM_EMBEDDING_FALLBACK`) to an explicit
+  empty or whitespace-only value (for example `LONGMEMORY_EMBEDDING_FALLBACK=`)
+  now disables fallback (`[]`) so provider outages fail closed instead of
+  silently falling back to `synthetic`. Leaving the variable unset continues to
+  default to `synthetic`. Existing `.env` or Compose deployments that leave
+  `LONGMEMORY_EMBEDDING_FALLBACK=` blank while expecting synthetic fallback
+  should unset it or set `LONGMEMORY_EMBEDDING_FALLBACK=synthetic`.
+
 ## [2.1.6] - 2026-12-24
 
 ### Security

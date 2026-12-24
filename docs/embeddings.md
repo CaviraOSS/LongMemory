@@ -53,9 +53,16 @@ LONGMEMORY_OPENAI_EMBEDDING_MODEL=text-embedding-3-small
 ```
 
 `LONGMEMORY_EMBEDDING_FALLBACK` lists the providers tried, in order, when the
-primary one fails. It defaults to `synthetic`, which keeps ingest and recall
-working during an outage, but with hash vectors that do not match by meaning.
-Set it to `none` to make the call fail instead.
+primary one fails. Leaving it **unset** defaults to `synthetic`, which keeps
+ingest and recall working during an outage using hash vectors that do not match
+by meaning. Setting it to `none` or an explicit empty/whitespace-only value
+(`LONGMEMORY_EMBEDDING_FALLBACK=`) disables fallback so provider outages fail
+closed instead of storing synthetic vectors.
+
+> **Behavior change:** earlier releases treated a blank
+> `LONGMEMORY_EMBEDDING_FALLBACK=` as `synthetic`. Deployments with an empty
+> entry in `.env` or Docker Compose that still want synthetic fallback should
+> either remove the variable or set `LONGMEMORY_EMBEDDING_FALLBACK=synthetic`.
 
 The archived `OM_*` names remain accepted. New deployments should prefer the
 `LONGMEMORY_*` names documented in `.env.example`.
@@ -120,9 +127,10 @@ Semantic benchmark providers already use this direct, fail-fast path.
 - `smart`: blends deterministic and semantic vectors at the same dimension.
 - `deep`: uses the semantic provider directly.
 
-Provider failure proceeds through the configured fallback chain. Synthetic is
-always appended as the final local fallback, so an unavailable external API
-does not make memory unusable.
+Provider failure proceeds through the configured fallback chain. When
+`LONGMEMORY_EMBEDDING_FALLBACK` is unset, `synthetic` is used as the default
+local fallback; setting it to `none` or an empty value disables fallback so
+outages fail instead of writing synthetic vectors.
 
 ## Programmatic use
 
