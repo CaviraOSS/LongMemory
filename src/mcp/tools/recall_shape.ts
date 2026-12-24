@@ -46,7 +46,13 @@ const context_trace = <trace extends { candidates: readonly trace_candidate[]; r
     return { ...trace, candidates, omitted_candidates: total - candidates.length };
 };
 
-const shape_ranked = (result: ranked_recall, full_records: boolean) => {
+const shape_ranked = (result: ranked_recall, full_records: boolean, verbose = false) => {
+    if (verbose) {
+        return {
+            ...result,
+            items: result.items.map((item) => reply_item(item, true)),
+        };
+    }
     const included = new Set(result.context.items.map((node) => node.id));
     const compact = {
         trace: context_trace(result.trace, included),
@@ -70,13 +76,28 @@ const shape_ranked = (result: ranked_recall, full_records: boolean) => {
 // Historical recall returns every relevant version of every memory, so the reply keeps only the
 // versions that fit the token budget, ranking those valid or believed at the query time, then the
 // current ones, then the most recently recorded. Entries keep their ids, times and labels; their
-// records come only with full records.
+// records come only with full records (or verbose: true, which returns the complete timeline).
 const query_rank = (entry: TimelineEntry) => Number(entry.valid_at_query || entry.believed_at_query) * 2 + Number(entry.is_current);
 
-const shape_historical = (result: HistoricalRecallResult, budget: number, full_records: boolean) => {
+const shape_historical = (result: HistoricalRecallResult, budget: number, full_records: boolean, k?: number, verbose = false) => {
     const { timeline, trace } = result;
     const ranked = [...timeline.entries].sort((a, b) => query_rank(b) - query_rank(a) || b.recorded_at - a.recorded_at);
-    const context = build_context_packet(ranked, budget, { query_terms: trace.intent.terms });
+    if (verbose) {
+        const context = build_context_packet(ranked, budget, { query_terms: trace.intent.terms });
+        return {
+            items: timeline.entries.map((entry) => ({ node: entry.node })),
+            timeline,
+            context,
+            tokens_used: context.tokens_used,
+            budget,
+            item_count: timeline.entries.length,
+            bundled_items: context.bundled_items,
+            within_budget: context.within_budget,
+            trace: { ...trace, omitted_entries: 0 },
+        };
+    }
+    const bounded = k === undefined ? ranked : ranked.slice(0, k);
+    const context = build_context_packet(bounded, budget, { query_terms: trace.intent.terms });
     const included = new Set(context.items.map((node) => node.id));
     const kept = timeline.entries.filter((entry) => included.has(entry.id));
     const entries = full_records ? kept : kept.map(({ node: _node, ...entry }) => entry);
@@ -104,10 +125,10 @@ const shape_historical = (result: HistoricalRecallResult, budget: number, full_r
 };
 
 // The reply body of one space's recall, the same for a single-space and an all-spaces recall.
-export const shape_recall = (result: recall_result, budget: number, full_records: boolean) =>
-    'timeline' in result ? shape_historical(result, budget, full_records) : shape_ranked(result, full_records);
+export const shape_recall = (result: recall_result, budget: number, full_records: boolean, k?: number, verbose = false) =>
+    'timeline' in result ? shape_historical(result, budget, full_records, k, verbose) : shape_ranked(result, full_records, verbose);
 
-// The tool schema has no k, and a missing k is not a default: strict keeps every admitted
+// When callers omit k in compact mode, a missing k is not a default: strict keeps every admitted
 // node before this reply is shaped. Limit retained results by the context budget;
 // candidate scoring may still inspect the full set of admitted nodes.
 export const recall_k = (token_budget: number): number => Math.min(32, Math.max(8, Math.ceil(token_budget / 64)));
