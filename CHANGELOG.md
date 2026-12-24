@@ -39,6 +39,16 @@ the end of this file for historical context.
   a changed open issue count failed with "refusing identity or scope change"
   on every later sync.
 
+### Recall response size
+
+- MCP recall supports optional `k` (1–1000) to cap candidate hits and
+  `verbose: true` for full records and complete diagnostic traces without raw
+  vectors, preserving the compact default response shape.
+- CLI recall supports `--brief` for concise JSON and `--full` for its existing
+  detailed structure. CLI recall omits vectors by default unless
+  `--include-vectors` is passed.
+- CLI hits include observation dates; CLI and MCP share vector stripping helpers.
+
 ## [2.1.6] - 2026-12-24
 
 ### Security
