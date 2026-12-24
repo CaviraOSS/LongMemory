@@ -108,7 +108,9 @@ async function extract_docx(data: Uint8Array): Promise<extraction_result> {
 
 const extract_html = (data: Uint8Array | string): extraction_result => {
     const html = typeof data === 'string' ? data : Buffer.from(data).toString('utf8');
-    const markdown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' }).turndown(html);
+    const markdown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' })
+        .remove(['script', 'style', 'noscript'])
+        .turndown(html);
     return result(markdown, 'html', 'turndown', { original_html_length: html.length });
 };
 
