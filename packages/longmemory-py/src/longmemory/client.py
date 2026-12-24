@@ -70,7 +70,7 @@ class LongMemory:
         encoded = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
         headers = {
             "Accept": "application/json",
-            "User-Agent": "longmemory-sdk/2.1.5.1",
+            "User-Agent": "longmemory-sdk/2.1.6",
         }
         if encoded is not None:
             headers["Content-Type"] = "application/json"
