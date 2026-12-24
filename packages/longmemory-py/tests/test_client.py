@@ -180,7 +180,7 @@ class PythonClientTests(unittest.TestCase):
     def test_package_exposes_version_and_aliases(self) -> None:
         self.assertEqual(longmemory.Client, LongMemory)
         self.assertEqual(longmemory.Memory, LongMemory)
-        self.assertRegex(longmemory.__version__, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(longmemory.__version__, r"^\d+\.\d+\.\d+(?:\.\d+)?$")
         self.assertIn(f"longmemory-sdk/{longmemory.__version__}", Path(client_module.__file__).read_text(encoding="utf-8"))
 
 
