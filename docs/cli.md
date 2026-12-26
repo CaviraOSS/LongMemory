@@ -160,6 +160,8 @@ longmemory timeline \
 
 The CLI resolves the entity ID through the facade and requests its historical timeline by canonical name. `--recorded-time` is also supported.
 
+With no target, or with the current project ID, the command lists the project history.
+
 ## Reusable Skills
 
 ```bash
