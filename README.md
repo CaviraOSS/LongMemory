@@ -743,45 +743,45 @@ validator.
 		</tr>
 		<tr>
             <td align="center">
-                <a href="https://github.com/Hchunjun">
-                    <img src="https://avatars.githubusercontent.com/u/11238835?v=4" width="100;" alt="Hchunjun"/>
+                <a href="https://github.com/oantoshchenko">
+                    <img src="https://avatars.githubusercontent.com/u/1749531?v=4" width="100;" alt="oantoshchenko"/>
                     <br />
-                    <sub><b>shan</b></sub>
+                    <sub><b>Oleksandr Antoshchenko</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/nikolai-vysotskyi">
-                    <img src="https://avatars.githubusercontent.com/u/36617970?v=4" width="100;" alt="nikolai-vysotskyi"/>
+                <a href="https://github.com/RockinPaul">
+                    <img src="https://avatars.githubusercontent.com/u/3741448?v=4" width="100;" alt="RockinPaul"/>
                     <br />
-                    <sub><b>Nikolai Vysotskyi</b></sub>
+                    <sub><b>Paul Zarudnev</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/naabakkcrypto">
-                    <img src="https://avatars.githubusercontent.com/u/258882739?v=4" width="100;" alt="naabakkcrypto"/>
+                <a href="https://github.com/GPT-AGI">
+                    <img src="https://avatars.githubusercontent.com/u/181050363?v=4" width="100;" alt="GPT-AGI"/>
                     <br />
-                    <sub><b>Naabakk</b></sub>
+                    <sub><b>Ting Zhang</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/mikemikimike">
-                    <img src="https://avatars.githubusercontent.com/u/186855910?v=4" width="100;" alt="mikemikimike"/>
+                <a href="https://github.com/aziham">
+                    <img src="https://avatars.githubusercontent.com/u/94932043?v=4" width="100;" alt="aziham"/>
                     <br />
-                    <sub><b>mikemikimike</b></sub>
+                    <sub><b>Hamza</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/mgajewskik">
-                    <img src="https://avatars.githubusercontent.com/u/47600161?v=4" width="100;" alt="mgajewskik"/>
+                <a href="https://github.com/buyua9">
+                    <img src="https://avatars.githubusercontent.com/u/274236111?v=4" width="100;" alt="buyua9"/>
                     <br />
-                    <sub><b>Maciej Gajewski</b></sub>
+                    <sub><b>buyua9</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/ajitam">
-                    <img src="https://avatars.githubusercontent.com/u/672661?v=4" width="100;" alt="ajitam"/>
+                <a href="https://github.com/hunar2006">
+                    <img src="https://avatars.githubusercontent.com/u/69245442?v=4" width="100;" alt="hunar2006"/>
                     <br />
-                    <sub><b>Matija Urh</b></sub>
+                    <sub><b>Hunar Pasricha</b></sub>
                 </a>
             </td>
 		</tr>
@@ -794,42 +794,56 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/buyua9">
-                    <img src="https://avatars.githubusercontent.com/u/274236111?v=4" width="100;" alt="buyua9"/>
+                <a href="https://github.com/ajitam">
+                    <img src="https://avatars.githubusercontent.com/u/672661?v=4" width="100;" alt="ajitam"/>
                     <br />
-                    <sub><b>buyua9</b></sub>
+                    <sub><b>Matija Urh</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/aziham">
-                    <img src="https://avatars.githubusercontent.com/u/94932043?v=4" width="100;" alt="aziham"/>
+                <a href="https://github.com/mgajewskik">
+                    <img src="https://avatars.githubusercontent.com/u/47600161?v=4" width="100;" alt="mgajewskik"/>
                     <br />
-                    <sub><b>Hamza</b></sub>
+                    <sub><b>Maciej Gajewski</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/GPT-AGI">
-                    <img src="https://avatars.githubusercontent.com/u/181050363?v=4" width="100;" alt="GPT-AGI"/>
+                <a href="https://github.com/mikemikimike">
+                    <img src="https://avatars.githubusercontent.com/u/186855910?v=4" width="100;" alt="mikemikimike"/>
                     <br />
-                    <sub><b>Ting Zhang</b></sub>
+                    <sub><b>mikemikimike</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/RockinPaul">
-                    <img src="https://avatars.githubusercontent.com/u/3741448?v=4" width="100;" alt="RockinPaul"/>
+                <a href="https://github.com/naabakkcrypto">
+                    <img src="https://avatars.githubusercontent.com/u/258882739?v=4" width="100;" alt="naabakkcrypto"/>
                     <br />
-                    <sub><b>Paul Zarudnev</b></sub>
+                    <sub><b>Naabakk</b></sub>
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/oantoshchenko">
-                    <img src="https://avatars.githubusercontent.com/u/1749531?v=4" width="100;" alt="oantoshchenko"/>
+                <a href="https://github.com/nikolai-vysotskyi">
+                    <img src="https://avatars.githubusercontent.com/u/36617970?v=4" width="100;" alt="nikolai-vysotskyi"/>
                     <br />
-                    <sub><b>Oleksandr Antoshchenko</b></sub>
+                    <sub><b>Nikolai Vysotskyi</b></sub>
                 </a>
             </td>
 		</tr>
 		<tr>
+            <td align="center">
+                <a href="https://github.com/Hchunjun">
+                    <img src="https://avatars.githubusercontent.com/u/11238835?v=4" width="100;" alt="Hchunjun"/>
+                    <br />
+                    <sub><b>shan</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/gvdnikhil">
+                    <img src="https://avatars.githubusercontent.com/u/86193313?v=4" width="100;" alt="gvdnikhil"/>
+                    <br />
+                    <sub><b>Nikhilgvd</b></sub>
+                </a>
+            </td>
             <td align="center">
                 <a href="https://github.com/lwsinclair">
                     <img src="https://avatars.githubusercontent.com/u/2829939?v=4" width="100;" alt="lwsinclair"/>
@@ -858,6 +872,8 @@ validator.
                     <sub><b>Dhravya Shah</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/dflor003">
                     <img src="https://avatars.githubusercontent.com/u/103017?v=4" width="100;" alt="dflor003"/>
@@ -872,8 +888,6 @@ validator.
                     <sub><b>DAESA24</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/chiragroy2007">
                     <img src="https://avatars.githubusercontent.com/u/150446481?v=4" width="100;" alt="chiragroy2007"/>
@@ -902,6 +916,8 @@ validator.
                     <sub><b>Anush</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/annelchavez-11594">
                     <img src="https://avatars.githubusercontent.com/u/271067077?v=4" width="100;" alt="annelchavez-11594"/>
