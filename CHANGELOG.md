@@ -22,6 +22,9 @@ the end of this file for historical context.
 
 ### Fixed
 
+- `longmemory timeline` with no target, or with the current project ID, lists the
+  project history instead of searching memory text for the project ID and
+  returning no entries.
 - Ingest no longer grounds a memory to an external fact that only shares words
   with it. Without a `grounding_ref`, a fact is attached only when it states
   every claim of the memory. Before, one common word such as "the" was enough

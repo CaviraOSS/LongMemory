@@ -27,7 +27,7 @@ export const timeline_command: cli_command = async (context) => {
         const scope = await resolve_project_scope(memory, context.project_id);
         const entity = await memory.getEntity(id);
         const recalled = await memory.recall({
-            mode: 'historical', now: Date.now(), text: entity ? '' : id, world_id: scope.root?.id,
+            mode: 'historical', now: Date.now(), text: entity || id === context.project_id ? '' : id, world_id: scope.root?.id,
             entity_names: entity ? [entity.canonical_name] : undefined,
             valid_time: time_flag(context, 'valid-time'),
             recorded_time: time_flag(context, 'recorded-time'),
