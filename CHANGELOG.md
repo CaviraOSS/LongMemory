@@ -18,6 +18,15 @@ All notable changes to LongMemory are documented here. The current project
 follows Semantic Versioning. The archived pre-rewrite releases are retained at
 the end of this file for historical context.
 
+## [Unreleased]
+
+### Fixed
+
+- Ingest no longer grounds a memory to an external fact that only shares words
+  with it. Without a `grounding_ref`, a fact is attached only when it states
+  every claim of the memory. Before, one common word such as "the" was enough
+  for an unrelated claim to pass strict and world-grounded recall.
+
 ## [2.1.6] - 2026-12-24
 
 ### Security

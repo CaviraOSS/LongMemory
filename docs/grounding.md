@@ -49,7 +49,9 @@ Exocortex facts are reached through a `WorldDBAdapter` (`get`, `search`,
 ## Grounding
 
 A subjective memory may be _grounded_ to an external fact through a grounds
-link. Grounding is scored and explainable:
+link. Ingest creates the link when the memory names a `grounding_ref`, or when a
+fact states every claim the memory makes (see [ingest](ingest.md)). Grounding is
+scored and explainable:
 
 ```
 grounding_score = sigmoid(
