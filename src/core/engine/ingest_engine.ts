@@ -33,7 +33,7 @@ import { default_node_state } from '../types/node_state.js';
 import { manual_provenance } from '../types/provenance.js';
 import type { World } from '../types/world.js';
 import { WorldGraph } from '../worlds/recursive_world.js';
-import { claims_conflict, extract_claims, summarize_claims, type ExtractedClaim } from './claim_extractor.js';
+import { claims_conflict, claims_match, extract_claims, summarize_claims, type ExtractedClaim } from './claim_extractor.js';
 import { extract_facets } from './facet_extractor.js';
 import { IngestTransaction } from './ingest_transaction.js';
 import { parse_perception, type MemoryEvent, type ParsedPerception } from './perception_parser.js';
@@ -181,6 +181,16 @@ function relation_edge(type: string, from: string, to: string, at: number): Hydr
 
 function node_claims(node: HydroNode): readonly ExtractedClaim[] {
     return node.content.claims ?? extract_claims(node.content.raw);
+}
+
+const is_current = (node: HydroNode): boolean => node.state.status === 'active' && node.temporal.superseded_at === null;
+
+// an index keeps one node per key: a current node before a superseded one, then the latest.
+function replaces(node: HydroNode, prior: HydroNode | undefined): boolean {
+    if (!prior) return true;
+    if (is_current(node) !== is_current(prior)) return is_current(node);
+    return prior.temporal.valid_from < node.temporal.valid_from
+        || (prior.temporal.valid_from === node.temporal.valid_from && prior.temporal.observed_at <= node.temporal.observed_at);
 }
 
 // unlike claims[0], resolves the specific claim a topic key was registered from,
@@ -423,7 +433,23 @@ export class IngestEngine {
     private find_grounding(parsed: ParsedPerception, fact: GroundedFact | null): GroundedFact | null {
         if (fact) return fact;
         if (parsed.event.grounding_ref) return this.worlddb.get(parsed.event.grounding_ref);
-        return this.worlddb.search(parsed.text)[0] ?? null;
+        if (parsed.claims.length === 0) return null;
+        // Search ranks by shared words, so a hit is evidence only when it states every claim of the memory.
+        // Checking the claims' words first avoids extracting claims from every hit.
+        const words = parsed.claims.flatMap((claim) => claim.object.split(/\s+/));
+        this.ensure_relationship_indexes();
+        return this.worlddb.search(parsed.text).find((hit) => {
+            const text = hit.statement.toLowerCase();
+            if (!words.every((word) => text.includes(word))) return false;
+            const stated = this.fact_claims(hit);
+            return parsed.claims.every((claim) => stated.some((other) => claims_match(claim, other)));
+        }) ?? null;
+    }
+
+    // The fact's node knows who spoke, which the statement alone does not. Adapter facts can lack a node or outdate it.
+    private fact_claims(fact: GroundedFact): readonly ExtractedClaim[] {
+        const node = this.graph.get_node(this.grounding_nodes.get(fact.ref) ?? '');
+        return node?.content.raw.trim() === fact.statement ? node_claims(node) : extract_claims(fact.statement);
     }
 
     private contract_for(parsed: ParsedPerception, world: World, grounded: boolean): Contract {
@@ -554,19 +580,16 @@ export class IngestEngine {
     private register_relationship_node(node: HydroNode): void {
         // register every claim the node carries as the "current" pointer for its topic,
         // not just the first one, so later clauses remain reachable for future reconciliation.
-        if (node.metadata.project_event_kind !== 'session_turn' && node.state.status === 'active' && node.temporal.superseded_at === null) {
+        if (node.metadata.project_event_kind !== 'session_turn' && is_current(node)) {
             for (const claim of node_claims(node)) {
                 const key = relationship_key(node.world.world_id, node.metadata.user_id ?? node.provenance.created_by, claim.topic);
                 const prior_id = this.current_claim_nodes.get(key);
                 const prior = prior_id ? this.graph.get_node(prior_id) : undefined;
-                if (!prior || prior.state.status !== 'active' || prior.temporal.superseded_at !== null
-                    || prior.temporal.valid_from < node.temporal.valid_from
-                    || (prior.temporal.valid_from === node.temporal.valid_from && prior.temporal.observed_at <= node.temporal.observed_at)) {
-                    this.current_claim_nodes.set(key, node.id);
-                }
+                if (replaces(node, prior)) this.current_claim_nodes.set(key, node.id);
             }
         }
-        if (node.world.zone === 'exocortex' && node.grounding.worlddb_ref) this.grounding_nodes.set(node.grounding.worlddb_ref, node.id);
+        const fact_ref = node.world.zone === 'exocortex' ? node.grounding.worlddb_ref : null;
+        if (fact_ref && replaces(node, this.graph.get_node(this.grounding_nodes.get(fact_ref) ?? ''))) this.grounding_nodes.set(fact_ref, node.id);
         const conversation_id = typeof node.metadata.conversation_id === 'string' ? node.metadata.conversation_id : '';
         if (!conversation_id) return;
         const key = relationship_key(node.world.world_id, node.metadata.user_id ?? node.provenance.created_by, conversation_id);

@@ -156,6 +156,11 @@ export function claims_conflict(left: ExtractedClaim, right: ExtractedClaim): bo
     return left.topic === right.topic && left.object !== right.object;
 }
 
+export function claims_match(left: ExtractedClaim, right: ExtractedClaim): boolean {
+    const same = (a: string, b: string): boolean => a.replace(/\s+/g, ' ') === b.replace(/\s+/g, ' ');
+    return same(left.topic, right.topic) && same(left.object, right.object);
+}
+
 export function render_claim(claim: ExtractedClaim): string {
     return claim.predicate.startsWith('table:')
         ? `${claim.subject}: ${claim.predicate.slice(6)} = ${claim.object}`
