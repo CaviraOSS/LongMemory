@@ -168,10 +168,17 @@ export function merge_scoped_recall(
     // Per-space calls already apply k to bound individual space reads; slice again here so
     // the merged multi-space result honors k globally.
     const preserve_full_timeline = Boolean(options.verbose && sorted_timeline_entries.length > 0);
-    const items = options.k !== undefined && !preserve_full_timeline ? sorted_items.slice(0, options.k) : sorted_items;
     const timeline_entries = options.k !== undefined && !options.verbose
         ? sorted_timeline_entries.slice(0, options.k)
         : sorted_timeline_entries;
+    // Historical items carry no score, so a capped reply takes them in timeline order to
+    // describe the same memories as the capped timeline.
+    let items = sorted_items;
+    if (options.k !== undefined && !preserve_full_timeline) {
+        items = timeline_entries.length > 0
+            ? timeline_entries.flatMap((entry) => items_map.get(entry.id) ?? [])
+            : sorted_items.slice(0, options.k);
+    }
     const item_count = options.k !== undefined && !preserve_full_timeline ? items.length : total_item_count;
 
     const merged_context = results

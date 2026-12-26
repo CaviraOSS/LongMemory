@@ -17,11 +17,13 @@ import { migrate_legacy } from '../../core/migration/legacy_mapper.js';
 import { write_migration_report } from '../../core/migration/migration_report.js';
 import type { cli_command } from '../context/cli_context.js';
 import { command_flags, flag, has, memory_config, require_value } from '../context/cli_context.js';
+import { cli_error, exit_codes } from '../output/errors.js';
 import { emit } from '../output/pretty.js';
 import { panel } from '../output/panel.js';
 
 export const migrate_command: cli_command = async (context) => {
     command_flags(context, ['from', 'to', 'report', 'overwrite']);
+    if (context.dry_run) throw new cli_error('validation_error', 'migrate does not support --dry-run', exit_codes.validation);
     const from = require_value(flag(context, 'from'), '--from');
     const to = require_value(flag(context, 'to'), '--to');
     const configured = memory_config(context);
@@ -32,6 +34,7 @@ export const migrate_command: cli_command = async (context) => {
     const report = await migrate_legacy({ from, to, overwrite: has(context, 'overwrite'), memory_config: migration_config });
     const report_path = write_migration_report(report, flag(context, 'report') ?? `${to}.migration-report.json`);
     const result = { ok: report.benchmark_result.passed && report.errors.length === 0, report_path, ...report };
+    if (!result.ok) context.exit_code = exit_codes.generic;
     emit(context, result, () => panel('', context.colors, {
         title: 'Legacy migration', kind: result.ok ? 'success' : 'warning', width: context.terminal_width, rows: [
             ['Source', report.source_path], ['Destination', report.destination_path], ['Imported nodes', report.imported_nodes],

@@ -215,3 +215,22 @@ test('CLI migrate command honors configured embeddings and requires --overwrite 
         await memory.close();
     }
 }));
+
+test('migrate_legacy keeps the destination when the source has no usable records', with_temp_dir(async (dir) => {
+    const source = join(dir, 'garbage.json');
+    const existing = join(dir, 'existing.db');
+    writeFileSync(source, 'not a legacy export', 'utf8');
+    writeFileSync(existing, 'keep-me', 'utf8');
+    await assert.rejects(migrate_legacy({ from: source, to: existing, overwrite: true }), /no usable records/);
+    assert.equal(readFileSync(existing, 'utf8'), 'keep-me');
+}));
+
+test('CLI migrate rejects --dry-run without touching the destination', with_temp_dir(async (dir) => {
+    const source = join(dir, 'legacy.json');
+    const existing = join(dir, 'existing.db');
+    write_legacy_json(source, [{ id: 'rec-1', content: 'Hello world.' }]);
+    writeFileSync(existing, 'keep-me', 'utf8');
+    const code = await run_cli_app(['migrate', '--from', source, '--to', existing, '--overwrite', '--dry-run'], {}, { stdout: () => {}, stderr: () => {}, terminal: false });
+    assert.notEqual(code, 0);
+    assert.equal(readFileSync(existing, 'utf8'), 'keep-me');
+}));

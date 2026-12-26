@@ -148,6 +148,9 @@ export async function migrate_legacy(options: legacy_migration_options): Promise
         return copy_hydrograph(from, to, started_at, options.memory_config);
     }
     const clean = clean_legacy_data(read);
+    if (options.overwrite && existsSync(to) && clean.records.length === 0) {
+        throw new Error(`migration source has no usable records, destination kept: ${clean.errors.join('; ') || from}`);
+    }
     if (options.overwrite) clear_destination(to);
     const imported_node_ids = new Set<string>();
     const imported_edge_ids = new Set<string>();
