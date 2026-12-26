@@ -26,6 +26,8 @@ the end of this file for historical context.
   with it. Without a `grounding_ref`, a fact is attached only when it states
   every claim of the memory. Before, one common word such as "the" was enough
   for an unrelated claim to pass strict and world-grounded recall.
+- The Docker image builds again. The Dockerfile now copies `tsconfig.build.json`,
+  which `pnpm build` has needed since 2.1.5.
 
 ## [2.1.6] - 2026-12-24
 
