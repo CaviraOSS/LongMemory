@@ -65,7 +65,11 @@ take precedence over text inference.
 - Subjective statements become **endocortex** nodes.
 - A subjective statement can name `grounding_ref`; otherwise the engine searches
   current WorldDB facts and creates an executable `grounds` edge when a matching
-  exocortex node exists.
+  exocortex node exists. A fact matches when every claim extracted from
+  the memory is also extracted from the fact, with the same topic, speaker, and
+  object. Sharing words, or giving the same subject another value, is not a
+  match. To ground a paraphrase, or to tie a memory to a fact it disagrees with,
+  pass `grounding_ref` through the library or the REST API.
 
 Every factual claim receives `valid_from`, `valid_to`, `observed_at`, and
 `recorded_at`. Endocortex facts require grounding by default; preferences remain

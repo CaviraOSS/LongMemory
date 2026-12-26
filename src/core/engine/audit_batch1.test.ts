@@ -503,3 +503,110 @@ test('LM-29 legacy stores without world_placements reopen and ingest without cra
         remove();
     }
 });
+
+const grounding_fixture = async (fact: string) => {
+    const memory = createMemory({ store: 'memory', now: () => at });
+    const external = (await memory.ingest({
+        user_id: 'u1', text: fact, at, external: true, source: { id: 'ops-api', kind: 'api', reliability: 0.95 },
+    })).node;
+    return { memory, fact_ref: external.grounding.worlddb_ref as string };
+};
+
+for (const [reason, fact, text] of [
+    ['shares only function words', 'The weather in Oslo is rainy.', 'The staging database password rotation is on Friday.'],
+    ['shares one content word', 'The server is in Finland.', 'The server password is rotated weekly.'],
+    ['gives the same subject another value', 'The server is in Finland.', 'The server is in Germany.'],
+    ['negates the statement', 'The server is not in Finland.', 'The server is in Finland.'],
+    ['covers only one of two claims', 'The server is in Finland.', 'The server is in Finland. The database is in Germany.'],
+]) {
+    test(`ingest does not ground a memory to a fact that ${reason}`, async () => {
+        const { memory } = await grounding_fixture(fact);
+        const result = await memory.ingest({ user_id: 'u1', text, at });
+        assert.deepEqual(result.node.grounding, { worlddb_ref: null, source_ids: [], grounding_score: 0 });
+        assert.equal(result.edges.some((edge) => edge.type === 'grounds'), false);
+
+        const strict = await memory.recall({ text, mode: 'strict', now: at }) as StrictRecallResult;
+        assert.equal(strict.items.some((item) => item.node.id === result.node.id), false);
+        const grounded = await memory.recall({ text, mode: 'world_grounded', now: at }) as GroundedRecallResult;
+        assert.equal(grounded.items.length, 0);
+        await memory.close();
+    });
+}
+
+for (const [claim, fact, text] of [
+    ['a located_in claim', 'The server is currently in Finland.', 'the server is in Finland'],
+    ['a copula claim', 'The release artifact is signed before tagging.', 'The release artifact is signed before tagging'],
+    ['a claim wrapped over two lines', 'The server is in the Helsinki\ndata center.', 'The server is in the Helsinki data center.'],
+    ['the claim with other spacing', 'The  server is in the  data center.', 'The server is in the data center.'],
+    ['the claim among others', 'The database is in Germany. The server is in Finland.', 'The server is in Finland.'],
+]) {
+    test(`ingest grounds a memory to an external fact that states ${claim}`, async () => {
+        const { memory, fact_ref } = await grounding_fixture(fact);
+        const result = await memory.ingest({ user_id: 'u1', text, at });
+        assert.equal(result.node.grounding.worlddb_ref, fact_ref);
+        assert.equal(result.edges.filter((edge) => edge.type === 'grounds').length, 1);
+
+        const strict = await memory.recall({ text, mode: 'strict', now: at }) as StrictRecallResult;
+        assert.ok(strict.items.some((item) => item.node.id === result.node.id));
+        const grounded = await memory.recall({ text, mode: 'world_grounded', now: at }) as GroundedRecallResult;
+        assert.deepEqual(grounded.items.map((item) => [item.node.id, item.fact_ref]), [[result.node.id, fact_ref]]);
+        await memory.close();
+    });
+}
+
+test('ingest skips a higher-ranked search hit that does not state the claim', async () => {
+    const memory = createMemory({ store: 'memory', now: () => at });
+    const source = { id: 'ops-api', kind: 'api' as const, reliability: 0.95 };
+    // Both facts share every word of the memory, so search breaks the tie by ref.
+    await memory.ingest({
+        user_id: 'u1', text: 'The old server is in Finland and the new one is in Germany.', at, external: true, source, grounding_ref: 'fact:a',
+    });
+    await memory.ingest({ user_id: 'u1', text: 'The new server is in Finland.', at, external: true, source, grounding_ref: 'fact:b' });
+    const result = await memory.ingest({ user_id: 'u1', text: 'The new server is in Finland.', at: at + 1 });
+    assert.equal(result.node.grounding.worlddb_ref, 'fact:b');
+    await memory.close();
+});
+
+for (const text of ["I'm in Paris.", 'Contact me via alice@example.com.']) {
+    test(`ingest compares speakers when it grounds "${text}"`, async () => {
+        const memory = createMemory({ store: 'memory', now: () => at });
+        const external = (await memory.ingest({
+            user_id: 'u1', text, at, speaker: 'Alice', external: true, source: { id: 'ops-api', kind: 'api', reliability: 0.95 },
+        })).node;
+        const same = await memory.ingest({ user_id: 'u1', text, at, speaker: 'Alice' });
+        assert.equal(same.node.grounding.worlddb_ref, external.grounding.worlddb_ref);
+        const other = await memory.ingest({ user_id: 'u1', text, at, speaker: 'Bob' });
+        assert.equal(other.node.grounding.worlddb_ref, null);
+        await memory.close();
+    });
+}
+
+for (const reopen of [false, true]) {
+    test(`ingest grounds to the current revision of an updated fact${reopen ? ' after a restart' : ''}`, async () => {
+        const { db_path, remove } = temp_db();
+        let memory = createMemory({ store: 'sqlite', db_path, now: () => at });
+        const source = { id: 'ops-api', kind: 'api' as const, reliability: 0.95 };
+        const revision = { user_id: 'u1', speaker: 'Bob', external: true, source, grounding_ref: 'fact:bob' };
+        await memory.ingest({ ...revision, id: 'n1', text: "I'm in Paris.", at });
+        const current = (await memory.ingest({ ...revision, id: 'n2', text: "I'm in Rome.", at: at + 5 })).node;
+        if (reopen) {
+            await memory.close();
+            memory = createMemory({ store: 'sqlite', db_path, now: () => at });
+        }
+        const bob = await memory.ingest({ user_id: 'u1', speaker: 'Bob', text: "I'm in Rome.", at: at + 6 });
+        assert.equal(bob.node.grounding.worlddb_ref, 'fact:bob');
+        assert.deepEqual(bob.edges.filter((edge) => edge.type === 'grounds').map((edge) => edge.to), [current.id]);
+        const unnamed = await memory.ingest({ user_id: 'u1', text: "I'm in Rome.", at: at + 7 });
+        assert.equal(unnamed.node.grounding.worlddb_ref, null);
+        await memory.close();
+        remove();
+    });
+}
+
+test('ingest keeps an explicit grounding_ref whatever the fact says', async () => {
+    const { memory, fact_ref } = await grounding_fixture('The weather in Oslo is rainy.');
+    const result = await memory.ingest({ user_id: 'u1', text: 'The server is in Germany.', at, grounding_ref: fact_ref });
+    assert.equal(result.node.grounding.worlddb_ref, fact_ref);
+    assert.equal(result.edges.filter((edge) => edge.type === 'grounds').length, 1);
+    await memory.close();
+});
