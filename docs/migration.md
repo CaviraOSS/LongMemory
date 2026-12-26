@@ -28,7 +28,7 @@ longmemory migrate \
 
 `--report` is optional. The default report path is `<destination>.migration-report.json`.
 
-Migration never overwrites an existing destination and never prompts. The report is written to disk and returned as JSON on stdout, which makes the command safe for CI, Codex, Claude Code, and shell pipelines.
+Migration never prompts and refuses to overwrite an existing destination by default. Pass `--overwrite` to explicitly replace an existing destination database (including its SQLite `-wal`/`-shm` sidecars) after validating the source. The command uses your configured `LONGMEMORY_EMBEDDING_*` settings for ingest and keeps post-migration verification read-only. The report is written to disk and returned as JSON on stdout, which makes the command safe for CI, Codex, Claude Code, and shell pipelines.
 
 ## Supported sources
 

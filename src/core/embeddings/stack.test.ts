@@ -39,10 +39,27 @@ test('the stack tries only the configured providers', () => {
 test('an empty entry in the fallback list names no provider', () => {
     assert.equal(stack_for('ollama,').name, 'ollama', 'a trailing comma must not add the synthetic fallback');
     assert.equal(stack_for(' none ').name, 'ollama', 'none with surrounding spaces still disables the fallback');
+    assert.equal(stack_for('').name, 'ollama', 'an explicit empty value disables the fallback');
+    assert.equal(stack_for('   ').name, 'ollama', 'whitespace-only value also disables the fallback');
 });
 
-test('with fallback none a provider outage fails the call instead of returning a synthetic vector', async () => {
+test('an explicit undefined primary fallback key still reads the legacy fallback key', () => {
+    const config = load_embedding_environment({
+        LONGMEMORY_EMBEDDING_PROVIDER: 'ollama',
+        LONGMEMORY_EMBEDDING_FALLBACK: undefined,
+        OM_EMBEDDING_FALLBACK: 'none',
+    });
+    assert.deepEqual(config?.fallback, []);
+    const unset = load_embedding_environment({
+        LONGMEMORY_EMBEDDING_PROVIDER: 'ollama',
+        LONGMEMORY_EMBEDDING_FALLBACK: undefined,
+    });
+    assert.deepEqual(unset?.fallback, ['synthetic']);
+});
+
+test('with fallback none or empty a provider outage fails the call instead of returning a synthetic vector', async () => {
     await assert.rejects(stack_for('none').embed('deploy window'), /all embedding providers failed: ollama/);
+    await assert.rejects(stack_for('').embed('deploy window'), /all embedding providers failed: ollama/);
 });
 
 test('a listed synthetic fallback still answers during an outage and says so', async () => {

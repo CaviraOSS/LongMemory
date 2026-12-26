@@ -110,3 +110,11 @@ test('merge_scoped_recall flags when a single space exceeds its share', () => {
     assert.equal(merged.within_budget, false);
     assert.equal(merged.tokens_used, 200);
 });
+test('merge_scoped_recall caps historical items and timeline to the same memories', () => {
+    const space = (name: string, id: string, recorded_at: number) => ({
+        space: name, space_label: name, items: [{ node: { id } }], timeline: { entries: [{ id, recorded_at }] },
+    });
+    const merged = merge_scoped_recall([space('a', 'old', 1), space('b', 'new', 2)] as never, 256, { k: 1 });
+    assert.deepEqual(merged.items.map((item) => item.node.id), ['new']);
+    assert.deepEqual(merged.timeline?.entries.map((entry) => entry.id), ['new']);
+});

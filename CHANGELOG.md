@@ -31,6 +31,52 @@ the end of this file for historical context.
   for an unrelated claim to pass strict and world-grounded recall.
 - The Docker image builds again. The Dockerfile now copies `tsconfig.build.json`,
   which `pnpm build` has needed since 2.1.5.
+- GitHub sync stores later changes to an issue, pull request, release or
+  repository. An edited body was reported as unchanged, and a new comment or
+  a changed open issue count failed with "refusing identity or scope change"
+  on every later sync.
+- Claim extraction keeps file names, domains and URLs such as `Node.js` or
+  `config.yaml` whole instead of splitting them at the period.
+- HTML documents no longer store the source of `script`, `style` and
+  `noscript` elements as text.
+- Text from web pages and HTML files has its HTML entities decoded.
+
+### Recall response size
+
+- MCP recall supports optional `k` (1–1000) to cap candidate hits and
+  `verbose: true` for full records and complete diagnostic traces without raw
+  vectors, preserving the compact default response shape.
+- CLI recall supports `--brief` for concise JSON and `--full` for its existing
+  detailed structure. CLI recall omits vectors by default unless
+  `--include-vectors` is passed.
+- CLI hits include observation dates; CLI and MCP share vector stripping helpers.
+
+### Migration and embedding configuration
+
+- Registered the documented `longmemory migrate` CLI command (`--from`, `--to`,
+  `--report`, `--overwrite`) and threaded configured embedding providers and
+  dimensions into legacy migration instead of defaulting to deterministic
+  vectors.
+- Added `--overwrite` support to `longmemory migrate` and destination cleanup
+  (removing the existing SQLite file plus `-wal`/`-shm` sidecars after source
+  validation) so callers can explicitly replace an existing non-empty
+  destination database; without `--overwrite`, existing destinations continue
+  to be rejected with a clear message.
+- Kept post-migration verification and Hydrograph backup inspection read-only
+  so verification does not rewrite persisted sketch dimensions, and mapped
+  legacy project/world identifiers into native LongMemory project document
+  worlds for project-scoped MCP recall.
+- Forwarded `LONGMEMORY_EMBEDDING_FALLBACK`, timeout/retry settings, and
+  `LONGMEMORY_OPENAI_BASE_URL` / `LONGMEMORY_OPENAI_EMBEDDING_MODEL` through
+  `docker-compose.yml`.
+- **Breaking behavior change (`LONGMEMORY_EMBEDDING_FALLBACK`):** setting
+  `LONGMEMORY_EMBEDDING_FALLBACK` (or `OM_EMBEDDING_FALLBACK`) to an explicit
+  empty or whitespace-only value (for example `LONGMEMORY_EMBEDDING_FALLBACK=`)
+  now disables fallback (`[]`) so provider outages fail closed instead of
+  silently falling back to `synthetic`. Leaving the variable unset continues to
+  default to `synthetic`. Existing `.env` or Compose deployments that leave
+  `LONGMEMORY_EMBEDDING_FALLBACK=` blank while expecting synthetic fallback
+  should unset it or set `LONGMEMORY_EMBEDDING_FALLBACK=synthetic`.
 
 ## [2.1.6] - 2026-12-24
 
@@ -86,6 +132,11 @@ architecture, performance, and test audit.
   release package checks, dependency audits, benchmark gates, container smoke
   checks, and regression tests across core, server, MCP, connectors, project,
   CLI, dashboard, and SDK integration surfaces.
+
+### Fixes
+
+- Fixed GitHub file and directory listings repeating the first page. Invalid
+  offsets and ambiguous mixed listing cursors now raise `invalid_cursor`.
 
 ## [2.1.4] - 2026-12-22
 

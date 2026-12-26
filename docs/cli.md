@@ -126,6 +126,26 @@ longmemory recall \
 
 `--mode` is required and accepts `strict`, `historical`, `associative`, or `world_grounded`. Optional flags include `--recorded-time`, `--at`, `--world`, and `--k`.
 
+For agent queries, use `--brief`:
+
+```bash
+longmemory recall "release checklist" --project my-project --mode strict \
+  --k 5 --token-budget 300 --brief --json
+```
+
+Brief JSON contains `ok`, `mode`, `query`, `context` (`text`, `tokens_used`,
+`budget`) and `hits` (`id`, `observed_at`, `score`, `status`, `text`). Dates are
+epoch milliseconds. Brief output defaults to 8 hits; `--k` accepts 1–1000.
+`--token-budget` bounds context text, not the total response or hit text.
+Historical brief output keeps the first `k` chronological timeline entries
+and builds budgeted context from them.
+
+The default detailed JSON fields remain available for existing scripts;
+`--full` explicitly selects this output. Recall omits nested vectors by
+default. Use `--full --include-vectors` to include them for diagnostics.
+`--brief` cannot be combined with `--full` or `--include-vectors`.
+The existing global `--compact` flag continues to control JSON whitespace.
+
 ## Explain
 
 ```bash
@@ -240,7 +260,7 @@ longmemory migrate \
   --pretty
 ```
 
-Migration reads legacy SQLite, JSON, or JSONL memory; skips corrupt and duplicate records; maps useful records through `createMemory`; restores supported relations; and runs an integrity/hydration benchmark against the destination. Current Hydrograph databases use SQLite online backup. The command refuses to overwrite a destination or migrate a database onto itself.
+Migration reads legacy SQLite, JSON, or JSONL memory; skips corrupt and duplicate records; maps useful records through `createMemory` using your configured embedding settings; restores supported relations; and runs a read-only integrity/hydration benchmark against the destination. Current Hydrograph databases use SQLite online backup. The command refuses to migrate a database onto itself and refuses to overwrite an existing destination unless `--overwrite` is passed (which replaces the destination database and its `-wal`/`-shm` sidecars after validating the source).
 
 The detailed audit is returned on stdout and written to `--report`, or `<destination>.migration-report.json` by default. See [migration.md](migration.md) for supported fields, mapping rules, and report semantics.
 

@@ -13,6 +13,7 @@
  */
 
 
+import { createHash } from 'node:crypto';
 import { connector_transport, type connector_transport_options, connector_transport_error } from './base.js';
 import { extract_text } from './extractors/file_analysis.js';
 import type { file_analysis, source_capability, source_context, source_document, source_item, source_item_kind, source_page, source_query } from './types.js';
@@ -54,6 +55,8 @@ type cache_entry = { etag: string | null; data: unknown };
 
 const encode_path = (value: string) => value.split('/').map(encodeURIComponent).join('/');
 const clean_text = (value: unknown) => typeof value === 'string' ? value : '';
+/** An etag that changes with the record: node_id alone names the record and stays the same after every edit. */
+const record_etag = (value: json, ...parts: unknown[]) => createHash('sha256').update(JSON.stringify([value.node_id, value.updated_at, ...parts])).digest('hex');
 
 export class github_transport extends connector_transport {
     readonly id = 'github';
@@ -88,10 +91,27 @@ export class github_transport extends connector_transport {
 
     protected async list_items(query: source_query, context: source_context): Promise<source_page> {
         const kinds = new Set<source_item_kind>(query.kinds?.length ? query.kinds : ['file']);
+        const paged_kinds: Array<[source_item_kind, string]> = [
+            ['issue', 'issues'],
+            ['pull_request', 'pulls'],
+            ['commit', 'commits'],
+            ['release', 'releases'],
+        ];
+        const endpoints = paged_kinds.filter(([kind]) => kinds.has(kind));
+        const has_tree = kinds.has('file') || kinds.has('directory');
+        const mixed = endpoints.length > 0 && (has_tree || kinds.has('repository'));
+        // A tree offset cannot also select a GitHub REST page. Keep unpaged snapshots available.
+        if (mixed && query.cursor != null) {
+            throw new connector_transport_error('invalid_cursor', 'Page GitHub tree and REST listings separately', this.id);
+        }
+        const offset = endpoints.length ? 0 : Number(query.cursor ?? 0);
+        if (!endpoints.length && query.cursor != null && (!/^\d+$/.test(query.cursor) || !Number.isSafeInteger(offset))) {
+            throw new connector_transport_error('invalid_cursor', 'Expected a non-negative safe integer offset', this.id);
+        }
         const items: source_item[] = [];
         let next_cursor: string | null = null;
         if (kinds.has('repository')) items.push(this.repository_item(await this.repository(context)));
-        if (kinds.has('file') || kinds.has('directory')) {
+        if (has_tree) {
             const tree = await this.repository_tree(context);
             const scope = query.path?.replace(/^\/+|\/+$/g, '') ?? '';
             for (const entry of tree) {
@@ -102,29 +122,15 @@ export class github_transport extends connector_transport {
                 items.push(entry);
             }
         }
-        const paged_kinds: Array<[source_item_kind, string]> = [
-            ['issue', 'issues'],
-            ['pull_request', 'pulls'],
-            ['commit', 'commits'],
-            ['release', 'releases'],
-        ];
-        for (const [kind, endpoint] of paged_kinds) {
-            if (!kinds.has(kind)) continue;
+        for (const [kind, endpoint] of endpoints) {
             const page = await this.list_endpoint(kind, endpoint, query, context);
             items.push(...page.items);
             next_cursor = page.next_cursor ?? next_cursor;
         }
-        const limit = Math.max(1, query.limit ?? (items.length || 1));
-        // Repository trees are fetched as one snapshot; unlike issue endpoints their
-        // cursor is an offset into that snapshot. Sync lists one kind at a time.
-        if (kinds.size === 1 && (kinds.has('file') || kinds.has('directory'))) {
-            const offset = Number(query.cursor ?? 0);
-            if (!Number.isSafeInteger(offset) || offset < 0) throw new connector_transport_error('invalid_cursor', 'invalid GitHub tree cursor', this.id);
-            return { items: items.slice(offset, offset + limit), next_cursor: offset + limit < items.length ? String(offset + limit) : null, total: items.length, metadata: { owner: this.owner, repo: this.repo, ref: this.ref, rate_limit: this.rate_limit } };
-        }
+        const end = offset + Math.max(1, query.limit ?? (items.length || 1));
         return {
-            items: items.slice(0, limit),
-            next_cursor: items.length > limit ? String(limit) : next_cursor,
+            items: items.slice(offset, end),
+            next_cursor: mixed ? null : items.length > end ? String(end) : next_cursor,
             total: items.length,
             metadata: { owner: this.owner, repo: this.repo, ref: this.ref, rate_limit: this.rate_limit },
         };
@@ -416,7 +422,7 @@ export class github_transport extends connector_transport {
     }
 
     private repository_item(value: json): source_item {
-        return { id: this.make_id('repository', value.id?.toString() ?? value.full_name), source: this.id, kind: 'repository', name: value.full_name, uri: value.html_url, path: null, mime_type: null, size: Number(value.size ?? 0) * 1_024, created_at: value.created_at ?? null, updated_at: value.updated_at ?? null, etag: value.node_id ?? null, metadata: this.repository_metadata(value) };
+        return { id: this.make_id('repository', value.id?.toString() ?? value.full_name), source: this.id, kind: 'repository', name: value.full_name, uri: value.html_url, path: null, mime_type: null, size: Number(value.size ?? 0) * 1_024, created_at: value.created_at ?? null, updated_at: value.updated_at ?? null, etag: record_etag(value, value.pushed_at, value.open_issues_count), metadata: this.repository_metadata(value) };
     }
 
     private repository_metadata(value: json): Record<string, unknown> {
@@ -432,11 +438,11 @@ export class github_transport extends connector_transport {
     }
 
     private issue_item(value: json): source_item {
-        return { id: this.make_id('issue', String(value.number)), source: this.id, kind: 'issue', name: value.title, uri: value.html_url, path: null, mime_type: 'text/markdown', size: clean_text(value.body).length, created_at: value.created_at ?? null, updated_at: value.updated_at ?? null, etag: value.node_id ?? null, metadata: { number: value.number, state: value.state, state_reason: value.state_reason, labels: value.labels ?? [], assignees: value.assignees ?? [], milestone: value.milestone, author: value.user, comments: value.comments, locked: value.locked, reactions: value.reactions } };
+        return { id: this.make_id('issue', String(value.number)), source: this.id, kind: 'issue', name: value.title, uri: value.html_url, path: null, mime_type: 'text/markdown', size: clean_text(value.body).length, created_at: value.created_at ?? null, updated_at: value.updated_at ?? null, etag: record_etag(value), metadata: { number: value.number, state: value.state, state_reason: value.state_reason, labels: value.labels ?? [], assignees: value.assignees ?? [], milestone: value.milestone, author: value.user, comments: value.comments, locked: value.locked, reactions: value.reactions } };
     }
 
     private pull_item(value: json): source_item {
-        return { id: this.make_id('pull_request', String(value.number)), source: this.id, kind: 'pull_request', name: value.title, uri: value.html_url, path: null, mime_type: 'text/markdown', size: clean_text(value.body).length, created_at: value.created_at ?? null, updated_at: value.updated_at ?? null, etag: value.node_id ?? null, metadata: { number: value.number, state: value.state, draft: value.draft, merged: value.merged, mergeable: value.mergeable, labels: value.labels ?? [], requested_reviewers: value.requested_reviewers ?? [], base: value.base, head: value.head, additions: value.additions, deletions: value.deletions, changed_files: value.changed_files, commits: value.commits, comments: value.comments, review_comments: value.review_comments } };
+        return { id: this.make_id('pull_request', String(value.number)), source: this.id, kind: 'pull_request', name: value.title, uri: value.html_url, path: null, mime_type: 'text/markdown', size: clean_text(value.body).length, created_at: value.created_at ?? null, updated_at: value.updated_at ?? null, etag: record_etag(value), metadata: { number: value.number, state: value.state, draft: value.draft, merged: value.merged, mergeable: value.mergeable, labels: value.labels ?? [], requested_reviewers: value.requested_reviewers ?? [], base: value.base, head: value.head, additions: value.additions, deletions: value.deletions, changed_files: value.changed_files, commits: value.commits, comments: value.comments, review_comments: value.review_comments } };
     }
 
     private commit_item(value: json): source_item {
@@ -445,7 +451,7 @@ export class github_transport extends connector_transport {
     }
 
     private release_item(value: json): source_item {
-        return { id: this.make_id('release', String(value.id)), source: this.id, kind: 'release', name: value.name || value.tag_name, uri: value.html_url, path: null, mime_type: 'text/markdown', size: clean_text(value.body).length, created_at: value.created_at ?? null, updated_at: value.published_at ?? null, etag: value.node_id ?? null, metadata: { id: value.id, tag_name: value.tag_name, target_commitish: value.target_commitish, draft: value.draft, prerelease: value.prerelease, author: value.author, assets: value.assets ?? [], reactions: value.reactions } };
+        return { id: this.make_id('release', String(value.id)), source: this.id, kind: 'release', name: value.name || value.tag_name, uri: value.html_url, path: null, mime_type: 'text/markdown', size: clean_text(value.body).length, created_at: value.created_at ?? null, updated_at: value.published_at ?? null, etag: record_etag(value, value.name, value.body, (value.assets ?? []).map((asset: json) => [asset.name, asset.size, asset.download_count])), metadata: { id: value.id, tag_name: value.tag_name, target_commitish: value.target_commitish, draft: value.draft, prerelease: value.prerelease, author: value.author, assets: value.assets ?? [], reactions: value.reactions } };
     }
 
     private ref_item(kind: 'branch' | 'tag', value: json): source_item {
