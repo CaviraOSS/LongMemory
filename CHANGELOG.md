@@ -35,6 +35,11 @@ the end of this file for historical context.
   repository. An edited body was reported as unchanged, and a new comment or
   a changed open issue count failed with "refusing identity or scope change"
   on every later sync.
+- Claim extraction keeps file names, domains and URLs such as `Node.js` or
+  `config.yaml` whole instead of splitting them at the period.
+- HTML documents no longer store the source of `script`, `style` and
+  `noscript` elements as text.
+- Text from web pages and HTML files has its HTML entities decoded.
 
 ### Recall response size
 
