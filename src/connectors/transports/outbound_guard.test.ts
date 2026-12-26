@@ -202,7 +202,9 @@ test('content extractor URL fetches honor caller aborts and timeouts', async () 
         const signal = init?.signal;
         if (!signal) { reject(new Error('missing signal')); return; }
         if (signal.aborted) { reject(signal.reason); return; }
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        // AbortSignal.timeout() does not keep the event loop alive; a real pending request does, through its socket.
+        const pending = setTimeout(() => reject(new Error('request was left running')), 5_000);
+        signal.addEventListener('abort', () => { clearTimeout(pending); reject(signal.reason); }, { once: true });
     })) as typeof fetch;
     await assert.rejects(
         () => extract_url('https://docs.example.test/slow', { fetch: hanging, timeout_ms: 20, outbound: { resolve_hostname: public_resolver } }),
