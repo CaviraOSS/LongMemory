@@ -31,6 +31,9 @@ the end of this file for historical context.
   for an unrelated claim to pass strict and world-grounded recall.
 - The Docker image builds again. The Dockerfile now copies `tsconfig.build.json`,
   which `pnpm build` has needed since 2.1.5.
+- A first open of a SQLite database now creates its parent directory. A fresh
+  install failed with "Cannot open database because the directory does not exist"
+  because the default `.longmemory/project.db` directory was never created.
 - GitHub sync stores later changes to an issue, pull request, release or
   repository. An edited body was reported as unchanged, and a new comment or
   a changed open issue count failed with "refusing identity or scope change"
