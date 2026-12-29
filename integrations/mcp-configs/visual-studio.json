@@ -1,0 +1,15 @@
+{
+    "mcpServers": {
+        "longmemory": {
+            "type": "stdio",
+            "command": "npx",
+            "args": [
+                "-y",
+                "longmemory@latest",
+                "mcp",
+                "--project",
+                "current"
+            ]
+        }
+    }
+}

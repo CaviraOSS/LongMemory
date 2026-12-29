@@ -31,6 +31,9 @@ the end of this file for historical context.
   for an unrelated claim to pass strict and world-grounded recall.
 - The Docker image builds again. The Dockerfile now copies `tsconfig.build.json`,
   which `pnpm build` has needed since 2.1.5.
+- A first open of a SQLite database now creates its parent directory. A fresh
+  install failed with "Cannot open database because the directory does not exist"
+  because the default `.longmemory/project.db` directory was never created.
 - GitHub sync stores later changes to an issue, pull request, release or
   repository. An edited body was reported as unchanged, and a new comment or
   a changed open issue count failed with "refusing identity or scope change"
@@ -77,6 +80,25 @@ the end of this file for historical context.
   default to `synthetic`. Existing `.env` or Compose deployments that leave
   `LONGMEMORY_EMBEDDING_FALLBACK=` blank while expecting synthetic fallback
   should unset it or set `LONGMEMORY_EMBEDDING_FALLBACK=synthetic`.
+
+### Integrations
+
+- The README integration catalog is section 2, right after the quick start,
+  and shows every integration as a boxed card with its logo, host name,
+  install step, and mechanism badges.
+- Every MCP configuration pack now starts the server through
+  `npx -y longmemory@latest mcp --project current`, so no host needs the CLI
+  installed globally. Swap the entry to `longmemory mcp --project current`
+  after `npm install --global longmemory` for faster startup.
+- LongMemory now ships MCP configuration packs for Qoder, Hermes Agent, Zed,
+  Goose, Kiro, Trae, Roo Code, Amazon Q Developer CLI, Claude Desktop, Warp,
+  JetBrains Junie, OpenHands, Droid (Factory), Amp (Sourcegraph), Crush
+  (Charm), GitHub Copilot CLI, and Firebase Studio, plus setup notes for
+  Augment Code, Replit, Google Jules, AnythingLLM, Visual Studio 2026,
+  Open WebUI, Raycast, Bolt.new, and Lovable.
+- Added a Command Code integration (`integrations/commandcode-longmemory`):
+  the shared skill works with Command Code's Agent Skills support, plus a
+  stdio MCP template and install guide.
 
 ## [2.1.6] - 2026-12-24
 

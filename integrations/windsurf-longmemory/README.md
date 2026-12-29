@@ -18,7 +18,7 @@ Durable personal and team memory for Windsurf and Devin, provided by a secret-fr
 
 ## What it bundles
 
-- `mcp_config.json`, a secret-free stdio MCP entry using the `mcpServers` container: `longmemory mcp --project current`.
+- `mcp_config.json`, a secret-free stdio MCP entry using the `mcpServers` container: `npx -y longmemory@latest mcp --project current`.
 - `.windsurf/rules/longmemory.md`, an always-on project rule for the LongMemory workflow.
 
 ## Install
@@ -29,7 +29,7 @@ The portable bundle at `integrations/longmemory-agent-plugin` is another option 
 
 ## Prerequisites
 
-`longmemory` must be on `PATH`. The stdio server reads `~/.config/longmemory/client.json` when a team server was configured with `longmemory auth:login`, and otherwise uses local memory. The pack stores no credentials.
+`npx` must be on `PATH`; nothing is installed globally. For faster startup, install the CLI with `npm install --global longmemory` and change the entry to `longmemory mcp --project current`. The stdio server reads `~/.config/longmemory/client.json` when a team server was configured with `longmemory auth:login`, and otherwise uses local memory. The pack stores no credentials.
 
 ## Verify
 

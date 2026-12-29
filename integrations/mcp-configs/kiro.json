@@ -1,0 +1,17 @@
+{
+    "mcpServers": {
+        "longmemory": {
+            "command": "npx",
+            "args": [
+                "-y",
+                "longmemory@latest",
+                "mcp",
+                "--project",
+                "current"
+            ],
+            "env": {},
+            "disabled": false,
+            "autoApprove": []
+        }
+    }
+}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -207,5 +207,22 @@ test('runtime issue retention is bounded and deduped while integrity remains unh
         assert.ok((report.runtime_issue_summary?.dropped ?? 0) >= 72);
     } finally {
         store.close();
+    }
+});
+
+test('a write open creates the database directory and a read-only open never does', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lm-store-mkdir-'));
+    try {
+        const store = new SqliteStore(join(dir, 'a/b/longmemory.db'), { tenant_id: 'default', user_id: 'u1' });
+        store.close();
+        assert.ok(existsSync(join(dir, 'a/b/longmemory.db')), 'a write open creates the missing parent directory');
+
+        assert.throws(() => new SqliteStore(join(dir, 'missing/x.db'), { readonly: true, file_must_exist: true }), /does not exist/);
+        assert.ok(!existsSync(join(dir, 'missing')), 'a read-only open creates nothing');
+
+        assert.throws(() => new SqliteStore(join(dir, 'missing/y.db'), { readonly: true, file_must_exist: false }), /does not exist/);
+        assert.ok(!existsSync(join(dir, 'missing')));
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
     }
 });

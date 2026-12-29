@@ -16,8 +16,10 @@ schema: v1
 mcpServers:
   - name: LongMemory
     type: stdio
-    command: longmemory
+    command: npx
     args:
+      - -y
+      - longmemory@latest
       - mcp
       - --project
       - current

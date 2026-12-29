@@ -375,9 +375,15 @@ const validate_workspace_server = (label, container, server) => {
     if (container === 'mcpServers' && server.type !== undefined && server.type !== 'stdio') {
         errors.push(`${label} "longmemory.type" must be "stdio" when set`);
     }
-    if (server.command !== 'longmemory') errors.push(`${label} "longmemory.command" must be "longmemory"`);
-    if (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== 'string')) {
-        errors.push(`${label} "longmemory.args" must be an array of strings`);
+    // The server is the installed CLI (`longmemory mcp ...`) or npx fetching the
+    // published package on first use (`npx -y longmemory@latest mcp ...`).
+    const starts_longmemory = server.command === 'longmemory'
+        && Array.isArray(server.args) && server.args.every((arg) => typeof arg === 'string');
+    const starts_npx = server.command === 'npx'
+        && Array.isArray(server.args) && server.args.every((arg) => typeof arg === 'string')
+        && server.args[0] === '-y' && server.args[1] === 'longmemory@latest' && server.args[2] === 'mcp';
+    if (!starts_longmemory && !starts_npx) {
+        errors.push(`${label} "longmemory" must start through "longmemory" or "npx -y longmemory@latest"`);
     }
     return errors;
 };

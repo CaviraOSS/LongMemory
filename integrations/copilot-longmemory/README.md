@@ -18,7 +18,7 @@ Durable personal and team memory for GitHub Copilot in VS Code, provided by a wo
 
 ## What it bundles
 
-- `.vscode/mcp.json`, a secret-free stdio MCP entry: `longmemory mcp --project current`.
+- `.vscode/mcp.json`, a secret-free stdio MCP entry: `npx -y longmemory@latest mcp --project current`.
 - `.github/instructions/longmemory.instructions.md`, an always-on instruction file scoped with `applyTo: "**"`.
 
 ## Install
@@ -29,7 +29,7 @@ VS Code stores user-level servers in its own `mcp.json`; `code --add-mcp` is the
 
 ## Prerequisites
 
-`longmemory` must be on `PATH`. The stdio server reads `~/.config/longmemory/client.json` when a team server was configured with `longmemory auth:login`, and otherwise uses local memory. The pack stores no credentials.
+`npx` must be on `PATH`; nothing is installed globally. For faster startup, install the CLI with `npm install --global longmemory` and change the entry to `longmemory mcp --project current`. The stdio server reads `~/.config/longmemory/client.json` when a team server was configured with `longmemory auth:login`, and otherwise uses local memory. The pack stores no credentials.
 
 ## Verify
 

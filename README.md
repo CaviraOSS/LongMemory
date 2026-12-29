@@ -121,6 +121,18 @@ longmemory init
 longmemory recall "current project priorities" --mode associative
 ```
 
+### Or run it with npx, no install
+
+```bash
+npx -y longmemory@latest init
+npx -y longmemory@latest recall "current project priorities" --mode associative
+```
+
+Every command works through `npx -y longmemory@latest <command>` — it fetches the
+published package on first use and needs nothing installed. The integration
+packs in [integrations/mcp-configs](integrations/mcp-configs) start the MCP
+server the same way.
+
 ### Call a self-hosted server from Python
 
 ```bash
@@ -144,7 +156,381 @@ The Python package is a zero-dependency HTTP client. The Hydrograph engine remai
 
 ---
 
-## 2. Run as a Service
+## 2. MCP and Agent Integrations — Make Every Tool Remember
+
+LongMemory connects to your entire AI stack through **Model Context Protocol (MCP)**, the open standard for agent-tool communication. Every integration runs the same governed memory engine — your decisions, code facts, and project history are consistent whether you're in VS Code, Claude, Codex, or an automated pipeline.
+
+### Quick Start: Local stdio (no server needed)
+
+```bash
+longmemory mcp --db .longmemory/project.db --project current
+```
+
+This runs entirely in-process. Point any MCP-compatible host at this command and memory works immediately.
+
+### Quick Start: Team Server (shared memory)
+
+```bash
+# 1. Start the server
+longmemory serve --mcp-http
+
+# 2. Configure your client once
+longmemory auth:login --server http://127.0.0.1:7331 --token-file ~/my.token --space team:core
+
+# 3. Every host reads the same memory
+```
+
+---
+
+### Integration Catalog
+
+<table>
+  <tr><td colspan="4"><b>AI Assistants</b></td></tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/claude-code-longmemory"><img src="https://www.google.com/s2/favicons?domain=claude.ai&sz=64" width="48" height="48" alt="Claude Code" /></a><br>
+      <a href="integrations/claude-code-longmemory"><b>Claude Code</b></a><br>
+      <sub><code>claude --plugin-dir</code><br>plugin · skill · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/codex-longmemory"><img src="https://www.google.com/s2/favicons?domain=openai.com&sz=64" width="48" height="48" alt="Codex / ChatGPT" /></a><br>
+      <a href="integrations/codex-longmemory"><b>Codex / ChatGPT</b></a><br>
+      <sub><code>codex plugin marketplace add .</code><br>plugin · skill · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/gemini-cli-longmemory"><img src="https://www.google.com/s2/favicons?domain=gemini.google.com&sz=64" width="48" height="48" alt="Gemini CLI" /></a><br>
+      <a href="integrations/gemini-cli-longmemory"><b>Gemini CLI</b></a><br>
+      <sub><code>gemini extensions link</code><br>extension · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/opencode-longmemory"><img src="https://www.google.com/s2/favicons?domain=opencode.ai&sz=64" width="48" height="48" alt="OpenCode" /></a><br>
+      <a href="integrations/opencode-longmemory"><b>OpenCode</b></a><br>
+      <sub><code>opencode.jsonc</code><br>plugin · brief</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/commandcode-longmemory"><img src="https://www.google.com/s2/favicons?domain=commandcode.ai&sz=64" width="48" height="48" alt="Command Code" /></a><br>
+      <a href="integrations/commandcode-longmemory"><b>Command Code</b></a><br>
+      <sub><code>cmd mcp add longmemory</code><br>skill · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/hermes.yaml"><img src="https://www.google.com/s2/favicons?domain=hermes-agent.ai&sz=64" width="48" height="48" alt="Hermes Agent" /></a><br>
+      <a href="integrations/mcp-configs/hermes.yaml"><b>Hermes Agent</b></a><br>
+      <sub><code>mcp_servers:</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/goose.yaml"><img src="https://www.google.com/s2/favicons?domain=block.github.io&sz=64" width="48" height="48" alt="Goose" /></a><br>
+      <a href="integrations/mcp-configs/goose.yaml"><b>Goose</b></a><br>
+      <sub><code>config.yaml</code> extensions<br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/amazon-q.json"><img src="https://www.google.com/s2/favicons?domain=aws.amazon.com&sz=64" width="48" height="48" alt="Amazon Q CLI" /></a><br>
+      <a href="integrations/mcp-configs/amazon-q.json"><b>Amazon Q CLI</b></a><br>
+      <sub><code>~/.aws/amazonq/mcp.json</code><br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#augment-code"><img src="https://www.google.com/s2/favicons?domain=augmentcode.com&sz=64" width="48" height="48" alt="Augment Code" /></a><br>
+      <a href="integrations/mcp-configs/README.md#augment-code"><b>Augment Code</b></a><br>
+      <sub><code>auggie mcp add longmemory</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/claude-desktop.json"><img src="https://www.google.com/s2/favicons?domain=claude.ai&sz=64" width="48" height="48" alt="Claude Desktop" /></a><br>
+      <a href="integrations/mcp-configs/claude-desktop.json"><b>Claude Desktop</b></a><br>
+      <sub><code>claude_desktop_config.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/copilot-cli.json"><img src="https://www.google.com/s2/favicons?domain=github.com&sz=64" width="48" height="48" alt="GitHub Copilot CLI" /></a><br>
+      <a href="integrations/mcp-configs/copilot-cli.json"><b>GitHub Copilot CLI</b></a><br>
+      <sub><code>~/.copilot/mcp-config.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/warp.json"><img src="https://www.google.com/s2/favicons?domain=warp.dev&sz=64" width="48" height="48" alt="Warp" /></a><br>
+      <a href="integrations/mcp-configs/warp.json"><b>Warp</b></a><br>
+      <sub><code>~/.warp/.mcp.json</code><br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/crush.json"><img src="https://www.google.com/s2/favicons?domain=charm.land&sz=64" width="48" height="48" alt="Crush" /></a><br>
+      <a href="integrations/mcp-configs/crush.json"><b>Crush</b></a><br>
+      <sub><code>crush.json</code> mcp key<br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/droid.json"><img src="https://www.google.com/s2/favicons?domain=factory.ai&sz=64" width="48" height="48" alt="Droid (Factory)" /></a><br>
+      <a href="integrations/mcp-configs/droid.json"><b>Droid (Factory)</b></a><br>
+      <sub><code>~/.factory/mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/amp.json"><img src="https://www.google.com/s2/favicons?domain=ampcode.com&sz=64" width="48" height="48" alt="Amp" /></a><br>
+      <a href="integrations/mcp-configs/amp.json"><b>Amp</b></a><br>
+      <sub><code>amp.mcpServers</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/longmemory-agent-plugin"><img src=".github/logo.png" width="48" height="48" alt="Agent Plugins Bundle" /></a><br>
+      <a href="integrations/longmemory-agent-plugin"><b>Agent Plugins Bundle</b></a><br>
+      <sub>one bundle, any host<br>skill · MCP</sub>
+    </td>
+  </tr>
+  <tr><td colspan="4"></td></tr>
+  <tr><td colspan="4"><b>IDEs & Editors</b></td></tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="apps/vscode-extension"><img src="https://www.google.com/s2/favicons?domain=code.visualstudio.com&sz=64" width="48" height="48" alt="VS Code Extension" /></a><br>
+      <a href="apps/vscode-extension"><b>VS Code Extension</b></a><br>
+      <sub><code>pnpm extension:package</code> → <code>.vsix</code><br>extension</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/copilot-longmemory"><img src="https://www.google.com/s2/favicons?domain=github.com&sz=64" width="48" height="48" alt="Copilot (VS Code)" /></a><br>
+      <a href="integrations/copilot-longmemory"><b>Copilot (VS Code)</b></a><br>
+      <sub><code>.vscode/mcp.json</code><br>pack · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/kilo-longmemory"><img src="https://www.google.com/s2/favicons?domain=kilocode.ai&sz=64" width="48" height="48" alt="Kilo Code" /></a><br>
+      <a href="integrations/kilo-longmemory"><b>Kilo Code</b></a><br>
+      <sub><code>kilo.json</code> plugin entry<br>plugin · skill · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/cursor.json"><img src="https://www.google.com/s2/favicons?domain=cursor.com&sz=64" width="48" height="48" alt="Cursor" /></a><br>
+      <a href="integrations/mcp-configs/cursor.json"><b>Cursor</b></a><br>
+      <sub><code>~/.cursor/mcp.json</code><br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/windsurf-longmemory"><img src="https://www.google.com/s2/favicons?domain=windsurf.com&sz=64" width="48" height="48" alt="Windsurf / Devin" /></a><br>
+      <a href="integrations/windsurf-longmemory"><b>Windsurf / Devin</b></a><br>
+      <sub><code>mcp_config.json</code> + rules<br>pack · rule · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/antigravity-longmemory"><img src="https://www.google.com/s2/favicons?domain=antigravity.google&sz=64" width="48" height="48" alt="Antigravity" /></a><br>
+      <a href="integrations/antigravity-longmemory"><b>Antigravity</b></a><br>
+      <sub><code>agy plugin install</code><br>plugin · skill · MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/qoder.json"><img src="https://www.google.com/s2/favicons?domain=qoder.com&sz=64" width="48" height="48" alt="Qoder" /></a><br>
+      <a href="integrations/mcp-configs/qoder.json"><b>Qoder</b></a><br>
+      <sub><code>~/.qoder/settings.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/zed.json"><img src="https://www.google.com/s2/favicons?domain=zed.dev&sz=64" width="48" height="48" alt="Zed" /></a><br>
+      <a href="integrations/mcp-configs/zed.json"><b>Zed</b></a><br>
+      <sub><code>context_servers</code><br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/kiro.json"><img src="https://www.google.com/s2/favicons?domain=kiro.dev&sz=64" width="48" height="48" alt="Kiro" /></a><br>
+      <a href="integrations/mcp-configs/kiro.json"><b>Kiro</b></a><br>
+      <sub><code>~/.kiro/settings/mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/trae.json"><img src="https://www.google.com/s2/favicons?domain=trae.ai&sz=64" width="48" height="48" alt="Trae" /></a><br>
+      <a href="integrations/mcp-configs/trae.json"><b>Trae</b></a><br>
+      <sub><code>.trae/mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/roo.json"><img src="https://www.google.com/s2/favicons?domain=roocode.com&sz=64" width="48" height="48" alt="Roo Code" /></a><br>
+      <a href="integrations/mcp-configs/roo.json"><b>Roo Code</b></a><br>
+      <sub><code>~/.roo/mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/junie.json"><img src="https://www.google.com/s2/favicons?domain=jetbrains.com&sz=64" width="48" height="48" alt="JetBrains Junie" /></a><br>
+      <a href="integrations/mcp-configs/junie.json"><b>JetBrains Junie</b></a><br>
+      <sub><code>~/.junie/mcp/mcp.json</code><br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/firebase-studio.json"><img src="https://www.google.com/s2/favicons?domain=firebase.google.com&sz=64" width="48" height="48" alt="Firebase Studio" /></a><br>
+      <a href="integrations/mcp-configs/firebase-studio.json"><b>Firebase Studio</b></a><br>
+      <sub><code>.idx/mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/visual-studio.json"><img src="https://www.google.com/s2/favicons?domain=visualstudio.microsoft.com&sz=64" width="48" height="48" alt="Visual Studio 2026" /></a><br>
+      <a href="integrations/mcp-configs/visual-studio.json"><b>Visual Studio 2026</b></a><br>
+      <sub><code>.mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+  </tr>
+  <tr><td colspan="4"></td></tr>
+  <tr><td colspan="4"><b>Automation & Chat</b></td></tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/n8n-nodes-longmemory"><img src="https://www.google.com/s2/favicons?domain=n8n.io&sz=64" width="48" height="48" alt="n8n" /></a><br>
+      <a href="integrations/n8n-nodes-longmemory"><b>n8n</b></a><br>
+      <sub>community node<br>workflow node</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/cline.json"><img src="https://www.google.com/s2/favicons?domain=cline.bot&sz=64" width="48" height="48" alt="Cline" /></a><br>
+      <a href="integrations/mcp-configs/cline.json"><b>Cline</b></a><br>
+      <sub><code>~/.cline/mcp.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/continue.yaml"><img src="https://www.google.com/s2/favicons?domain=continue.dev&sz=64" width="48" height="48" alt="Continue" /></a><br>
+      <a href="integrations/mcp-configs/continue.yaml"><b>Continue</b></a><br>
+      <sub><code>.continue/mcpServers/</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/openhands.toml"><img src="https://www.google.com/s2/favicons?domain=openhands.dev&sz=64" width="48" height="48" alt="OpenHands" /></a><br>
+      <a href="integrations/mcp-configs/openhands.toml"><b>OpenHands</b></a><br>
+      <sub><code>config.toml</code> <code>[mcp]</code><br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/anythingllm.json"><img src="https://www.google.com/s2/favicons?domain=anythingllm.com&sz=64" width="48" height="48" alt="AnythingLLM" /></a><br>
+      <a href="integrations/mcp-configs/anythingllm.json"><b>AnythingLLM</b></a><br>
+      <sub><code>anythingllm_mcp_servers.json</code><br>MCP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#open-webui"><img src="https://www.google.com/s2/favicons?domain=openwebui.com&sz=64" width="48" height="48" alt="Open WebUI" /></a><br>
+      <a href="integrations/mcp-configs/README.md#open-webui"><b>Open WebUI</b></a><br>
+      <sub>Settings → Integrations → MCP<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/librechat.yaml"><img src="https://www.google.com/s2/favicons?domain=librechat.ai&sz=64" width="48" height="48" alt="LibreChat" /></a><br>
+      <a href="integrations/mcp-configs/librechat.yaml"><b>LibreChat</b></a><br>
+      <sub><code>librechat.yaml</code><br>HTTP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#raycast"><img src="https://www.google.com/s2/favicons?domain=raycast.com&sz=64" width="48" height="48" alt="Raycast" /></a><br>
+      <a href="integrations/mcp-configs/README.md#raycast"><b>Raycast</b></a><br>
+      <sub>Install MCP Server (stdio)<br>MCP</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#replit-and-google-jules"><img src="https://www.google.com/s2/favicons?domain=replit.com&sz=64" width="48" height="48" alt="Replit" /></a><br>
+      <a href="integrations/mcp-configs/README.md#replit-and-google-jules"><b>Replit</b></a><br>
+      <sub>Add personal MCP server<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#replit-and-google-jules"><img src="https://www.google.com/s2/favicons?domain=jules.google&sz=64" width="48" height="48" alt="Google Jules" /></a><br>
+      <a href="integrations/mcp-configs/README.md#replit-and-google-jules"><b>Google Jules</b></a><br>
+      <sub>Add a service connection<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#boltnew-and-lovable"><img src="https://www.google.com/s2/favicons?domain=bolt.new&sz=64" width="48" height="48" alt="Bolt.new" /></a><br>
+      <a href="integrations/mcp-configs/README.md#boltnew-and-lovable"><b>Bolt.new</b></a><br>
+      <sub>Custom MCP connector<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/mcp-configs/README.md#boltnew-and-lovable"><img src="https://www.google.com/s2/favicons?domain=lovable.dev&sz=64" width="48" height="48" alt="Lovable" /></a><br>
+      <a href="integrations/mcp-configs/README.md#boltnew-and-lovable"><b>Lovable</b></a><br>
+      <sub>Add custom → MCP server<br>HTTP</sub>
+    </td>
+  </tr>
+  <tr><td colspan="4"></td></tr>
+  <tr><td colspan="4"><b>Low-Code Platforms</b></td></tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/README.md#dify"><img src="https://www.google.com/s2/favicons?domain=dify.ai&sz=64" width="48" height="48" alt="Dify" /></a><br>
+      <a href="integrations/README.md#dify"><b>Dify</b></a><br>
+      <sub>Integrations → Tools → MCP<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/README.md#flowise"><img src="https://www.google.com/s2/favicons?domain=flowiseai.com&sz=64" width="48" height="48" alt="Flowise" /></a><br>
+      <a href="integrations/README.md#flowise"><b>Flowise</b></a><br>
+      <sub>Custom MCP tool<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+  </tr>
+  <tr><td colspan="4"></td></tr>
+  <tr><td colspan="4"><b>Frameworks</b></td></tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/frameworks/"><img src="https://www.google.com/s2/favicons?domain=crewai.com&sz=64" width="48" height="48" alt="CrewAI" /></a><br>
+      <a href="integrations/frameworks/"><b>CrewAI</b></a><br>
+      <sub><code>MCPServerStdio</code><br>native MCP client</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/frameworks/"><img src="https://www.google.com/s2/favicons?domain=microsoft.com&sz=64" width="48" height="48" alt="AutoGen" /></a><br>
+      <a href="integrations/frameworks/"><b>AutoGen</b></a><br>
+      <sub><code>McpWorkbench</code><br>native MCP client</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/frameworks/"><img src="https://www.google.com/s2/favicons?domain=langchain.com&sz=64" width="48" height="48" alt="LangGraph" /></a><br>
+      <a href="integrations/frameworks/"><b>LangGraph</b></a><br>
+      <sub><code>MultiServerMCPClient</code><br>native MCP client</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="integrations/frameworks/"><img src="https://www.google.com/s2/favicons?domain=openai.com&sz=64" width="48" height="48" alt="OpenAI Agents SDK" /></a><br>
+      <a href="integrations/frameworks/"><b>OpenAI Agents SDK</b></a><br>
+      <sub><code>MCPServerStdio</code><br>native MCP client</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/frameworks/"><img src="https://www.google.com/s2/favicons?domain=pydantic.dev&sz=64" width="48" height="48" alt="PydanticAI" /></a><br>
+      <a href="integrations/frameworks/"><b>PydanticAI</b></a><br>
+      <sub>toolset MCP client<br>native MCP client</sub>
+    </td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+  </tr>
+  <tr><td colspan="4"></td></tr>
+  <tr><td colspan="4"><b>Custom / Remote</b></td></tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="integrations/grok-connectors.md"><img src="https://www.google.com/s2/favicons?domain=grok.com&sz=64" width="48" height="48" alt="Grok (xAI)" /></a><br>
+      <a href="integrations/grok-connectors.md"><b>Grok (xAI)</b></a><br>
+      <sub>bring-your-own connector<br>HTTP</sub>
+    </td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+  </tr>
+</table>
+
+---
+
+### What "Improves Daily Life" Means Concretely
+
+| Before LongMemory | After LongMemory |
+|-------------------|------------------|
+| **Re-explain context** to every new AI session | AI *already knows* project decisions, architecture, rollback procedures, incident history |
+| **Search Slack/Notion** for "how did we handle X?" | `longmemory recall "X"` — returns governed evidence with provenance, not chat logs |
+| **Forget past bugs** until they recur | `longmemory project context "current task"` — injects relevant failures, mitigations, code facts |
+| **AI suggests wrong pattern** (old convention) | Governed memory enforces *current* decisions; superseded facts are marked, not deleted |
+| **Team knowledge siloed** in individuals | Shared `team:<id>` space — all assistants, all teammates see the same durable memory |
+| **No audit trail** for why a decision was made | `longmemory explain <memory-id>` — full provenance: who, when, source, supersession chain |
+| **Memory grows unbounded** | Bounded decay, explicit reinforcement, token budgets — memory stays relevant and cheap |
+
+---
+
+### Pick Your Starting Point
+
+| You Are... | Start Here |
+|------------|------------|
+| **Solo developer, VS Code + Copilot** | [VS Code Extension](apps/vscode-extension) → `longmemory init` → `longmemory auth:login` for team memory |
+| **Team using Claude Code / Codex** | [Claude](integrations/claude-code-longmemory) or [Codex](integrations/codex-longmemory) plugins + shared server |
+| **Cursor / Windsurf user** | [Cursor config](integrations/mcp-configs/cursor.json) or [Windsurf pack](integrations/windsurf-longmemory) |
+| **Automation engineer (n8n, Dify, Flowise)** | [n8n node](integrations/n8n-nodes-longmemory) or [Dify/Flowise setup](integrations/README.md#dify) |
+| **Python framework user (LangGraph, CrewAI, AutoGen, etc.)** | [Framework examples](integrations/frameworks/) — native MCP client, 5-minute setup |
+| **Want to try without installing anything** | `npm install longmemory` → `createMemory()` in 30 seconds (Section 1) |
+
+---
+
+### All Integrations Are Secret-Free
+
+- **No tokens in config files** — credentials live only in `~/.config/longmemory/client.json` (0600) or host secret stores
+- **MCP stdio by default** — no network exposure unless you enable `--mcp-http`
+- **Governed at the engine** — project, tenant, user, team, role, agent, framework scope enforced on every tool call
+- **Auditable** — every recall/ingest emits structured JSON; dashboard shows activity, decay, timeline
+
+---
+
+Every `mcp-configs` pack starts through `npx -y longmemory@latest`, so hosts need nothing installed globally. See [integrations/README.md](integrations/README.md) for the complete matrix, [docs/mcp.md](docs/mcp.md) for tool details, and [docs/team-memory.md](docs/team-memory.md) for personal/team space operations.
+
+---
+
+## 3. Run as a Service
 
 ### From source
 
@@ -188,7 +574,7 @@ docker compose --profile ui up --build -d
 
 ---
 
-## 3. Why LongMemory
+## 4. Why LongMemory
 
 Most systems called memory are retrieval pipelines:
 
@@ -211,7 +597,7 @@ See [Why.md](Why.md) for the design rationale.
 
 ---
 
-## 4. Recall Modes
+## 5. Recall Modes
 
 ```ts
 const strict = await memory.recall({
@@ -240,7 +626,7 @@ Strict recall applies temporal, contradiction, contract, confidence, and groundi
 
 ---
 
-## 5. Features
+## 6. Features
 
 - **Hydrograph memory substrate** with immutable nodes, executable edges, worlds, entities, facets, and traces.
 - **Temporal reasoning** with point-in-time truth, event ordering, supersession, and stale-evidence controls.
@@ -252,96 +638,6 @@ Strict recall applies temporal, contradiction, contract, confidence, and groundi
 - **Embeddings** through OpenAI-compatible APIs, Gemini, AWS Bedrock, Ollama, Siray, AssetFeed, and local HTTP models.
 - **Operational surfaces** through HTTP, MCP, dashboard, VS Code, n8n, and framework-native MCP clients.
 - **Auditable benchmarks** for LongMemEval, LoCoMo, BEAM, retrieval quality, temporal behavior, and latency.
-
----
-
-## 6. MCP and Agent Integrations — Make Every Tool Remember
-
-LongMemory connects to your entire AI stack through **Model Context Protocol (MCP)**, the open standard for agent-tool communication. Every integration runs the same governed memory engine — your decisions, code facts, and project history are consistent whether you're in VS Code, Claude, Codex, or an automated pipeline.
-
-### Quick Start: Local stdio (no server needed)
-
-```bash
-longmemory mcp --db .longmemory/project.db --project current
-```
-
-This runs entirely in-process. Point any MCP-compatible host at this command and memory works immediately.
-
-### Quick Start: Team Server (shared memory)
-
-```bash
-# 1. Start the server
-longmemory serve --mcp-http
-
-# 2. Configure your client once
-longmemory auth:login --server http://127.0.0.1:7331 --token-file ~/my.token --space team:core
-
-# 3. Every host reads the same memory
-```
-
----
-
-### Integration Catalog
-
-| Category | Integration | Install | What Changes In Your Day |
-|----------|-------------|---------|--------------------------|
-| **AI Assistants** | [Claude Code](integrations/claude-code-longmemory) | `claude --plugin-dir ./integrations/claude-code-longmemory` | Claude recalls project decisions, architecture, and past incidents automatically. No more re-explaining context. |
-| | [Codex / ChatGPT Desktop](integrations/codex-longmemory) | `codex plugin marketplace add .` then install from Plugins Directory | ChatGPT remembers your codebase conventions, rollback procedures, and team preferences across sessions. |
-| | [Gemini CLI](integrations/gemini-cli-longmemory) | `gemini extensions link ./integrations/gemini-cli-longmemory` | Gemini recalls relevant memories before every task — design docs, past bugs, migration guides. |
-| | [OpenCode](integrations/opencode-longmemory) | Add plugin path to `opencode.jsonc` | OpenCode injects a bounded project brief at the start of every new user task, cached for follow-ups. |
-| **IDEs & Editors** | [VS Code Extension](apps/vscode-extension) | `pnpm extension:package` → install `.vsix` | Activity bar browser, status bar, in-editor recall, AI change session recording (Copilot/Cursor edits → durable memories), session import from 7+ sources. |
-| | [Copilot](integrations/copilot-longmemory) | Copy `.vscode/mcp.json` to workspace or `code --add-mcp` | Copilot Chat gets project-aware context: architecture, decisions, failures, code facts — all token-bounded. |
-| | [Cursor](integrations/mcp-configs/cursor.json) | Merge into `~/.cursor/mcp.json` | Cursor's agent mode searches governed memory, not just embeddings. Finds the *right* memory with temporal and contradiction gates. |
-| | [Windsurf / Devin](integrations/windsurf-longmemory) | Merge `mcp_config.json` + copy `.windsurf/rules/` | Always-on project rule teaches Windsurf to call `longmemory_who_am_i` and `longmemory_project_context` before substantial work. |
-| | [Agent Plugins Bundle](integrations/longmemory-agent-plugin) | Install via OpenClaw, Cursor, or compatible hosts | Single portable bundle (Agent Plugins 1.0) works across Cursor, Copilot, Devin, Windsurf. Secret-free stdio MCP + shared skill. |
-| **Automation** | [n8n](integrations/n8n-nodes-longmemory) | `pnpm --dir integrations/n8n-nodes-longmemory build` | Build workflows that *remember*: ingest decisions from PRs, recall context for incident response, schedule decay maintenance. |
-| | [Cline](integrations/mcp-configs/cline.json) | Merge into Cline's MCP settings | Cline uses LongMemory tools as native capabilities — recall, ingest, project context. |
-| | [Continue](integrations/mcp-configs/continue.yaml) | Copy to `.continue/mcpServers/` | Continue agent mode searches governed memory with strict/associative/historical modes. |
-| | [LibreChat](integrations/mcp-configs/librechat.yaml) | Merge into `librechat.yaml` | Multi-user chat with shared team memory; bearer auth from host environment. |
-| **Low-Code Platforms** | [Dify](integrations/README.md#dify) | Add HTTP MCP under **Integrations → Tools → MCP** | Dify Assistants/Chatflows call LongMemory tools natively — no custom memory engine needed. |
-| | [Flowise](integrations/README.md#flowise) | Use **Custom MCP** tool | Agentflows and Assistants get temporal, governed memory with zero embedding pipeline setup. |
-| **Frameworks** | CrewAI, AutoGen, LangGraph, OpenAI Agents SDK, PydanticAI | See `integrations/frameworks/` | Native MCP clients (`MCPServerStdio`, `McpWorkbench`, `MultiServerMCPClient`) — same memory engine, framework-native ergonomics. |
-| **Custom / Remote** | Grok (xAI) | [grok-connectors.md](integrations/grok-connectors.md) | Bring-your-own-MCP connector calls LongMemory's HTTP endpoint over public internet. |
-
----
-
-### What "Improves Daily Life" Means Concretely
-
-| Before LongMemory | After LongMemory |
-|-------------------|------------------|
-| **Re-explain context** to every new AI session | AI *already knows* project decisions, architecture, rollback procedures, incident history |
-| **Search Slack/Notion** for "how did we handle X?" | `longmemory recall "X"` — returns governed evidence with provenance, not chat logs |
-| **Forget past bugs** until they recur | `longmemory project context "current task"` — injects relevant failures, mitigations, code facts |
-| **AI suggests wrong pattern** (old convention) | Governed memory enforces *current* decisions; superseded facts are marked, not deleted |
-| **Team knowledge siloed** in individuals | Shared `team:<id>` space — all assistants, all teammates see the same durable memory |
-| **No audit trail** for why a decision was made | `longmemory explain <memory-id>` — full provenance: who, when, source, supersession chain |
-| **Memory grows unbounded** | Bounded decay, explicit reinforcement, token budgets — memory stays relevant and cheap |
-
----
-
-### Pick Your Starting Point
-
-| You Are... | Start Here |
-|------------|------------|
-| **Solo developer, VS Code + Copilot** | [VS Code Extension](apps/vscode-extension) → `longmemory init` → `longmemory auth:login` for team memory |
-| **Team using Claude Code / Codex** | [Claude](integrations/claude-code-longmemory) or [Codex](integrations/codex-longmemory) plugins + shared server |
-| **Cursor / Windsurf user** | [Cursor config](integrations/mcp-configs/cursor.json) or [Windsurf pack](integrations/windsurf-longmemory) |
-| **Automation engineer (n8n, Dify, Flowise)** | [n8n node](integrations/n8n-nodes-longmemory) or [Dify/Flowise setup](integrations/README.md#dify) |
-| **Python framework user (LangGraph, CrewAI, AutoGen, etc.)** | [Framework examples](integrations/frameworks/) — native MCP client, 5-minute setup |
-| **Want to try without installing anything** | `npm install longmemory` → `createMemory()` in 30 seconds (Section 1) |
-
----
-
-### All Integrations Are Secret-Free
-
-- **No tokens in config files** — credentials live only in `~/.config/longmemory/client.json` (0600) or host secret stores
-- **MCP stdio by default** — no network exposure unless you enable `--mcp-http`
-- **Governed at the engine** — project, tenant, user, team, role, agent, framework scope enforced on every tool call
-- **Auditable** — every recall/ingest emits structured JSON; dashboard shows activity, decay, timeline
-
----
-
-See [integrations/README.md](integrations/README.md) for the complete matrix, [docs/mcp.md](docs/mcp.md) for tool details, and [docs/team-memory.md](docs/team-memory.md) for personal/team space operations.
 
 ---
 
@@ -595,22 +891,6 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/DKB0512">
-                    <img src="https://avatars.githubusercontent.com/u/23116307?v=4" width="100;" alt="DKB0512"/>
-                    <br />
-                    <sub><b>DKB</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/loka0001">
-                    <img src="https://avatars.githubusercontent.com/u/208188155?v=4" width="100;" alt="loka0001"/>
-                    <br />
-                    <sub><b>Malek Mesbah</b></sub>
-                </a>
-            </td>
-		</tr>
-		<tr>
-            <td align="center">
                 <a href="https://github.com/mameikagou">
                     <img src="https://avatars.githubusercontent.com/u/116348059?v=4" width="100;" alt="mameikagou"/>
                     <br />
@@ -618,10 +898,26 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/DKB0512">
+                    <img src="https://avatars.githubusercontent.com/u/23116307?v=4" width="100;" alt="DKB0512"/>
+                    <br />
+                    <sub><b>DKB</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
                 <a href="https://github.com/stevo1403">
                     <img src="https://avatars.githubusercontent.com/u/34807365?v=4" width="100;" alt="stevo1403"/>
                     <br />
                     <sub><b>Stephen Adebayo</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/loka0001">
+                    <img src="https://avatars.githubusercontent.com/u/208188155?v=4" width="100;" alt="loka0001"/>
+                    <br />
+                    <sub><b>Malek Mesbah</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -662,6 +958,13 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/abhiishek-sharma">
+                    <img src="https://avatars.githubusercontent.com/u/185958895?v=4" width="100;" alt="abhiishek-sharma"/>
+                    <br />
+                    <sub><b>Abhishek Sharma</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/fparrav">
                     <img src="https://avatars.githubusercontent.com/u/9319430?v=4" width="100;" alt="fparrav"/>
                     <br />
@@ -689,6 +992,8 @@ validator.
                     <sub><b>DoKoB0512</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/whiterabb17">
                     <img src="https://avatars.githubusercontent.com/u/90134688?v=4" width="100;" alt="whiterabb17"/>
@@ -696,8 +1001,6 @@ validator.
                     <sub><b>MistrHyde</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/octo-patch">
                     <img src="https://avatars.githubusercontent.com/u/266937838?v=4" width="100;" alt="octo-patch"/>
@@ -727,6 +1030,15 @@ validator.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/gvdnikhil">
+                    <img src="https://avatars.githubusercontent.com/u/86193313?v=4" width="100;" alt="gvdnikhil"/>
+                    <br />
+                    <sub><b>Nikhilgvd</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
                 <a href="https://github.com/muhammad-fiaz">
                     <img src="https://avatars.githubusercontent.com/u/75434191?v=4" width="100;" alt="muhammad-fiaz"/>
                     <br />
@@ -738,15 +1050,6 @@ validator.
                     <img src="https://avatars.githubusercontent.com/u/502002?v=4" width="100;" alt="jasonkneen"/>
                     <br />
                     <sub><b>Jason Kneen</b></sub>
-                </a>
-            </td>
-		</tr>
-		<tr>
-            <td align="center">
-                <a href="https://github.com/oantoshchenko">
-                    <img src="https://avatars.githubusercontent.com/u/1749531?v=4" width="100;" alt="oantoshchenko"/>
-                    <br />
-                    <sub><b>Oleksandr Antoshchenko</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -777,6 +1080,8 @@ validator.
                     <sub><b>buyua9</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/hunar2006">
                     <img src="https://avatars.githubusercontent.com/u/69245442?v=4" width="100;" alt="hunar2006"/>
@@ -784,8 +1089,13 @@ validator.
                     <sub><b>Hunar Pasricha</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
+            <td align="center">
+                <a href="https://github.com/JennyMa11">
+                    <img src="https://avatars.githubusercontent.com/u/120728352?v=4" width="100;" alt="JennyMa11"/>
+                    <br />
+                    <sub><b>kylin</b></sub>
+                </a>
+            </td>
             <td align="center">
                 <a href="https://github.com/machj8968-lab">
                     <img src="https://avatars.githubusercontent.com/u/274563644?v=4" width="100;" alt="machj8968-lab"/>
@@ -814,6 +1124,8 @@ validator.
                     <sub><b>mikemikimike</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/naabakkcrypto">
                     <img src="https://avatars.githubusercontent.com/u/258882739?v=4" width="100;" alt="naabakkcrypto"/>
@@ -828,8 +1140,6 @@ validator.
                     <sub><b>Nikolai Vysotskyi</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/Hchunjun">
                     <img src="https://avatars.githubusercontent.com/u/11238835?v=4" width="100;" alt="Hchunjun"/>
@@ -838,10 +1148,10 @@ validator.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/gvdnikhil">
-                    <img src="https://avatars.githubusercontent.com/u/86193313?v=4" width="100;" alt="gvdnikhil"/>
+                <a href="https://github.com/oantoshchenko">
+                    <img src="https://avatars.githubusercontent.com/u/1749531?v=4" width="100;" alt="oantoshchenko"/>
                     <br />
-                    <sub><b>Nikhilgvd</b></sub>
+                    <sub><b>Oleksandr Antoshchenko</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -858,6 +1168,8 @@ validator.
                     <sub><b>Joseph Goksu</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/EikoocS">
                     <img src="https://avatars.githubusercontent.com/u/80829508?v=4" width="100;" alt="EikoocS"/>
@@ -872,8 +1184,6 @@ validator.
                     <sub><b>Dhravya Shah</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/dflor003">
                     <img src="https://avatars.githubusercontent.com/u/103017?v=4" width="100;" alt="dflor003"/>
@@ -902,6 +1212,8 @@ validator.
                     <sub><b>Brett Ammeson</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/auto-pr-bot">
                     <img src="https://avatars.githubusercontent.com/u/245575329?v=4" width="100;" alt="auto-pr-bot"/>
@@ -916,8 +1228,6 @@ validator.
                     <sub><b>Anush</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/annelchavez-11594">
                     <img src="https://avatars.githubusercontent.com/u/271067077?v=4" width="100;" alt="annelchavez-11594"/>

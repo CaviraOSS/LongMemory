@@ -119,6 +119,14 @@ Add the plugin directory and the included local MCP server template to the
 target project's `opencode.jsonc`, then restart OpenCode. See the package
 README for local and shared-server configuration.
 
+## Command Code
+
+Package: [`commandcode-longmemory`](commandcode-longmemory)
+
+- Command Code fully implements the Agent Skills open standard; the shared skill drops into `~/.commandcode/skills/` or `.commandcode/skills/`.
+- `cmd mcp add longmemory -- longmemory mcp --project current` registers the stdio server; `--scope user` makes it global.
+- The `mcp.json` template is ready for the shareable `.mcp.json` project scope.
+
 ## Cline, Continue, and LibreChat
 
 Templates: [`mcp-configs`](mcp-configs)
@@ -182,14 +190,21 @@ For hosted deployments, switch the framework's native client to Streamable HTTP 
 
 ## Host matrix
 
-All seven host artifacts are secret-free; credentials live in the client config (`~/.config/longmemory/client.json`, `0600`) or host secret stores.
+Every host artifact is secret-free; credentials live in the client config (`~/.config/longmemory/client.json`, `0600`) or host secret stores. The `mcp-configs` packs start through `npx -y longmemory@latest`, so no host needs LongMemory installed globally.
 
 | Package | Host | Transport | Install |
 |---|---|---|---|
 | `claude-code-longmemory` | Claude Code | stdio | marketplace or `--plugin-dir` |
+| `codex-longmemory` | Codex / ChatGPT desktop | stdio | `codex plugin marketplace add .` |
+| `gemini-cli-longmemory` | Gemini CLI | stdio | `gemini extensions link` |
+| `commandcode-longmemory` | Command Code | stdio | `cmd mcp add` plus skills copy |
+| `opencode-longmemory` | OpenCode | stdio | plugin path in `opencode.jsonc` |
 | `kilo-longmemory` | Kilo Code | stdio | `file://` plugin entry plus JSONC merge |
 | `antigravity-longmemory` | Antigravity | stdio | `agy plugin install` |
 | `longmemory-agent-plugin` | Cursor, Windsurf, Copilot | stdio | Agent Plugins install |
 | `copilot-longmemory` | Copilot | stdio | workspace pack (`.vscode/mcp.json` + `.github/instructions/`) |
 | `windsurf-longmemory` | Windsurf/Devin | stdio | `mcp_config.json` + `.windsurf/rules/longmemory.md` |
-| `mcp-configs` | Cline, Continue, LibreChat, Cursor, Windsurf, VS Code | stdio or HTTP | merge a template |
+| `mcp-configs` | Cline, Continue, Cursor, Windsurf, VS Code, Qoder, Hermes Agent, Zed, Goose, Kiro, Trae, Roo Code, Amazon Q CLI, Claude Desktop, Warp, JetBrains Junie, OpenHands, Droid (Factory), Amp (Sourcegraph), Crush (Charm), GitHub Copilot CLI, Firebase Studio, AnythingLLM, Visual Studio 2026 | stdio (npx) | merge a template |
+| `mcp-configs` (HTTP) | LibreChat; Replit, Google Jules, Open WebUI, Raycast, Bolt.new, and Lovable through their settings UIs; Augment Code through the Auggie CLI | Streamable HTTP | merge a template or use the host UI |
+| `n8n-nodes-longmemory` | n8n | n8n node | workflow node from the community registry |
+| `frameworks/` | CrewAI, AutoGen, LangGraph, OpenAI Agents SDK, PydanticAI | stdio or HTTP | native MCP client snippets |

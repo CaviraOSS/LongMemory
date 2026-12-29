@@ -1,9 +1,15 @@
 {
-  "servers": {
-    "longmemory": {
-      "type": "stdio",
-      "command": "longmemory",
-      "args": ["mcp", "--project", "current"]
+    "servers": {
+        "longmemory": {
+            "type": "stdio",
+            "command": "npx",
+            "args": [
+                "-y",
+                "longmemory@latest",
+                "mcp",
+                "--project",
+                "current"
+            ]
+        }
     }
-  }
 }

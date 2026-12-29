@@ -1,0 +1,16 @@
+{
+    "mcpServers": {
+        "longmemory": {
+            "command": "npx",
+            "args": [
+                "-y",
+                "longmemory@latest",
+                "mcp",
+                "--project",
+                "current"
+            ],
+            "env": {},
+            "timeout": 60000
+        }
+    }
+}

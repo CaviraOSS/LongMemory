@@ -1,0 +1,14 @@
+{
+    "mcpServers": {
+        "longmemory": {
+            "transport": "stdio",
+            "command": "longmemory",
+            "args": [
+                "mcp",
+                "--project",
+                "current"
+            ],
+            "enabled": true
+        }
+    }
+}

@@ -1,8 +1,14 @@
 {
-  "mcpServers": {
-    "longmemory": {
-      "command": "longmemory",
-      "args": ["mcp", "--project", "current"]
+    "mcpServers": {
+        "longmemory": {
+            "command": "npx",
+            "args": [
+                "-y",
+                "longmemory@latest",
+                "mcp",
+                "--project",
+                "current"
+            ]
+        }
     }
-  }
 }

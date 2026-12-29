@@ -13,6 +13,8 @@
  */
 
 import Database from 'better-sqlite3';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
     execute_edge_transaction as execute_store_edge_transaction,
     type AuditAppendEntry,
@@ -85,6 +87,12 @@ export class SqliteStore implements MemoryStore {
         this.user_id = options.user_id ?? 'default';
         this.now = options.now ?? (() => Date.now());
         this.sketch_compaction_threshold = options.sketch_operation_compaction_threshold ?? 512;
+        // A write open creates the database's directory on demand, so the default
+        // `.longmemory/project.db` works on a fresh machine. Read-only opens must
+        // not create anything, so they keep better-sqlite3's missing-file error.
+        if (path !== ':memory:' && !(options.readonly ?? false) && !(options.file_must_exist ?? false)) {
+            mkdirSync(dirname(path), { recursive: true });
+        }
         this.database = new Database(path, {
             readonly: options.readonly ?? false,
             fileMustExist: options.file_must_exist ?? false,

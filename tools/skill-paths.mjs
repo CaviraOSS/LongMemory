@@ -23,4 +23,5 @@ export const skill_targets = [
     'integrations/longmemory-agent-plugin/skills/longmemory/SKILL.md',
     'integrations/antigravity-longmemory/skills/longmemory/SKILL.md',
     'integrations/kilo-longmemory/skills/longmemory/SKILL.md',
+    'integrations/commandcode-longmemory/skills/longmemory/SKILL.md',
 ];
