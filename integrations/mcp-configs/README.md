@@ -16,7 +16,7 @@
 
 These ready-to-merge templates connect hosts that support MCP without requiring a dedicated plugin runtime.
 
-Every template starts the server through `npx -y longmemory@latest mcp --project current`, so no host needs LongMemory installed globally; `npx` fetches the published package on first use. For faster startup, install the CLI with `npm install --global longmemory` and change the entry to `command: "longmemory"` with `args: ["mcp", "--project", "current"]`.
+Every template starts the server through `npx -y longmemory@latest mcp --project current`, so no host needs LongMemory installed globally; `npx` fetches the published package on first use. For the file-based hosts below, `npx -y longmemory@latest connect <host>` writes the config for you — no copying needed. For faster startup, install the CLI with `npm install --global longmemory` and change the entry to `command: "longmemory"` with `args: ["mcp", "--project", "current"]`.
 
 | Template | Host |
 |---|---|

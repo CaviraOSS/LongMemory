@@ -77,6 +77,30 @@ as governed Chat Memory; it does not mutate proprietary harness stores. Normal
 automation gets one JSON result, while `--jsonl` emits progress events. See
 [session-porter.md](session-porter.md).
 
+## Connect
+
+```bash
+longmemory connect                  # interactive host picker
+longmemory connect --list           # every supported host
+longmemory connect <host> [flags]   # write one host's config
+```
+
+`connect` wires the LongMemory MCP server into another tool's configuration. The
+server entry uses `npx -y longmemory@latest mcp --project current`, so the host
+needs nothing installed. Hosts whose own CLI registers servers (Claude Code,
+Codex, Gemini CLI, Hermes, Command Code) print the exact command to run instead.
+
+| Flag | Description |
+| --- | --- |
+| `--list` | Name every supported host and exit. |
+| `--scope user` / `--scope project` | Pick the config file when a host has both. |
+| `--yes` | Headless: take the defaults without prompting. |
+| `--print` | Show the entry without writing it. |
+| `--dry-run` | Alias of `--print` under the global flag. |
+
+Existing settings and other MCP servers in the target file are preserved. A
+second run of the same host reports the entry as already configured.
+
 ## Serve
 
 ```bash

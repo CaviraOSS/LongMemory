@@ -123,15 +123,32 @@ longmemory recall "current project priorities" --mode associative
 
 ### Or run it with npx, no install
 
+Every command works through `npx -y longmemory@latest <command>` — it fetches the
+published package on first use and needs nothing installed.
+
+### Wire your AI tool in one command
+
+Pick your tool from the list, and `connect` writes the MCP configuration for you —
+no global install, no hand-editing config files:
+
 ```bash
-npx -y longmemory@latest init
-npx -y longmemory@latest recall "current project priorities" --mode associative
+npx -y longmemory@latest connect
 ```
 
-Every command works through `npx -y longmemory@latest <command>` — it fetches the
-published package on first use and needs nothing installed. The integration
-packs in [integrations/mcp-configs](integrations/mcp-configs) start the MCP
-server the same way.
+That starts an interactive picker. Non-interactive equivalents:
+
+```bash
+npx -y longmemory@latest connect --list        # every supported host
+npx -y longmemory@latest connect cursor        # write ~/.cursor/mcp.json
+npx -y longmemory@latest connect zed --scope user
+npx -y longmemory@latest connect goose --yes   # headless, no prompt
+```
+
+`connect` merges the `npx -y longmemory@latest mcp --project current` server into
+the host's existing config without touching its other servers, and prints the one
+manual step for hosts that take a command instead of a file (Claude Code, Codex,
+Gemini CLI, Hermes, Command Code). Use `--print` to preview the entry, `--dry-run`
+to change nothing, and `--scope user|project` where a host supports both.
 
 ### Call a self-hosted server from Python
 
@@ -183,6 +200,8 @@ longmemory auth:login --server http://127.0.0.1:7331 --token-file ~/my.token --s
 ---
 
 ### Integration Catalog
+
+Run `npx -y longmemory@latest connect` to write any file-based configuration below automatically.
 
 <table>
   <tr><td colspan="4"><b>AI Assistants</b></td></tr>

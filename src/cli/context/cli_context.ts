@@ -62,6 +62,7 @@ export const flags = (context: cli_context, key: string): string[] => {
 };
 export const has = (context: cli_context, key: string) => has_flag(context.args, key);
 export const positional = (context: cli_context, index = 0) => context.args.positionals[index];
+export const positionals = (context: cli_context) => context.args.positionals;
 export const require_value = (value: string | undefined, label: string): string => {
     if (!value?.trim()) throw new cli_error('validation_error', `${label} is required`, exit_codes.validation, {}, `longmemory help`, `Provide ${label}.`);
     return value.trim();

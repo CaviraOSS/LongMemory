@@ -29,6 +29,7 @@ const commands = new Map<string, cli_command_loader>([
     ['serve', async () => (await import('./commands/serve.js')).serve_command],
     ['mcp', async () => (await import('./commands/mcp.js')).mcp_command],
     ['migrate', async () => (await import('./commands/migrate.js')).migrate_command],
+    ['connect', async () => (await import('./commands/connect.js')).connect_command],
     ['ingest', async () => (await import('./commands/ingest.js')).ingest_command],
     ['recall', async () => (await import('./commands/recall.js')).recall_command],
     ['explain', async () => (await import('./commands/explain.js')).explain_command],
@@ -100,6 +101,7 @@ const help = {
     commands: [
         'status', 'init', 'doctor', 'serve [--host <host>] [--port <port>] [--mcp-http]', 'mcp [--read-only] [--server <url> --token-file <path>] [--space <space>]',
         'migrate --from <legacy.db> --to <longmemory.db> [--report <report.json>] [--overwrite]',
+        'connect [host] [--scope user|project] [--yes] [--print] [--list]',
         'ingest "memory" [--stdin] [--type <type>] [--source <source>]', 'recall "query" --mode <mode> [--k <n>] [--brief | --full] [--include-vectors]', 'explain <memory-id>',
         'timeline <entity|project|memory>', 'memory list [--limit <n>] [--status <status>]',
         'maintenance decay [--limit <n>] [--all]', 'maintenance reinforce <memory-id>',

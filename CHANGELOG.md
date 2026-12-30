@@ -83,6 +83,15 @@ the end of this file for historical context.
 
 ### Integrations
 
+- Added `longmemory connect`: an interactive picker that writes the LongMemory
+  MCP entry into a host's configuration for you (Cursor, VS Code, Zed, Kiro,
+  Trae, Roo Code, Qoder, Warp, JetBrains Junie, Droid, Amp, Crush, Cline,
+  Copilot CLI, Claude Desktop, Amazon Q CLI, Firebase Studio, Goose, and
+  OpenHands), preserving existing settings and other servers, or prints the one
+  manual command for hosts that register through their own CLI. Runs headless
+  with `--yes`, `--list`, `--scope`, and `--print`, and works through
+  `npx -y longmemory@latest connect` with nothing installed.
+
 - The README integration catalog is section 2, right after the quick start,
   and shows every integration as a boxed card with its logo, host name,
   install step, and mechanism badges.
