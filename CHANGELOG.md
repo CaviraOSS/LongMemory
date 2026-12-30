@@ -43,6 +43,10 @@ the end of this file for historical context.
 - HTML documents no longer store the source of `script`, `style` and
   `noscript` elements as text.
 - Text from web pages and HTML files has its HTML entities decoded.
+- `longmemory port --from claude-code` leaves out subagent transcripts. They
+  carry the ID of the session that started them, so one replaced the user's
+  conversation in Chat Memory and later imports failed with "session is already
+  imported".
 
 ### Recall response size
 
