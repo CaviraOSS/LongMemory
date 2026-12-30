@@ -38,6 +38,9 @@ the end of this file for historical context.
   repository. An edited body was reported as unchanged, and a new comment or
   a changed open issue count failed with "refusing identity or scope change"
   on every later sync.
+- Associative recall matches the singular and plural of words such as
+  cookie/cookies, movie/movies, family/families and reply/replies. "apply" no
+  longer matches "app".
 - Claim extraction keeps file names, domains and URLs such as `Node.js` or
   `config.yaml` whole instead of splitting them at the period.
 - HTML documents no longer store the source of `script`, `style` and

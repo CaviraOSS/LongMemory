@@ -44,6 +44,10 @@ const strict_document_cache = new WeakMap<HydroNode, StrictRecallDocument>();
 const subject_document_cache = new WeakMap<HydroNode, SubjectRecallDocument>();
 const vector_cache = new WeakMap<readonly number[], RecallVector>();
 
+// "-ies" is the plural of both "-y" and "-ie". A rule cannot tell them apart without merging
+// names such as Marie and Mary, so the common "-ie" nouns are listed.
+const ie_nouns = new Set(['auntie', 'beanie', 'birdie', 'bookie', 'brownie', 'calorie', 'cookie', 'foodie', 'freebie', 'genie', 'goalie', 'hippie', 'hoodie', 'junkie', 'magpie', 'movie', 'necktie', 'newbie', 'pixie', 'prairie', 'rookie', 'selfie', 'smoothie', 'sortie', 'veggie', 'zombie']);
+const ply_verb = /(?:ap|com|im|multi|re|sup)ply$/;
 const doubled_consonant = /([bdfgmnprt])\1$/;
 
 function undouble(stem: string): string {
@@ -52,10 +56,13 @@ function undouble(stem: string): string {
 
 export function normalize_recall_token(value: string): string {
     if (!/^[a-z]+$/.test(value) || value.length <= 3 || stopwords.has(value)) return value;
-    if (value.endsWith('ies')) return `${value.slice(0, -3)}y`;
+    if (value.endsWith('ies')) {
+        const singular = value.slice(0, -1);
+        return normalize_recall_token(value.length === 4 || ie_nouns.has(singular) ? singular : `${value.slice(0, -3)}y`);
+    }
     if (value.length > 5 && value.endsWith('ing')) return undouble(value.slice(0, -3));
     if (value.length > 4 && value.endsWith('ed')) return undouble(value.slice(0, -2));
-    if (value.length > 4 && value.endsWith('ly')) return value.slice(0, -2);
+    if (value.length > 4 && value.endsWith('ly') && !ply_verb.test(value)) return value.slice(0, -2);
     if (value.endsWith('s') && !/(?:ss|us|is)$/.test(value)) return normalize_recall_token(value.slice(0, -1));
     if (value.endsWith('e') && stemmer(`${value}d`) === stemmer(value)) return value.slice(0, -1);
     return value;
