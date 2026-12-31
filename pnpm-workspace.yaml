@@ -60,10 +60,3 @@ overrides:
   uuid: ">=11.1.1"
   ws: ">=8.23.0"
   zod: ">=4.6.6"
-
-# domutils is only fixed in 4.x, which breaks css-select 5 (used by vsce). It is
-# reached through dev tooling only. Drop these once cheerio moves to domutils 4.
-auditConfig:
-  ignoreGhsas:
-    - GHSA-42h4-gpjh-8xhf
-    - GHSA-67qx-9g9r-35qr
