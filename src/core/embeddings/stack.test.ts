@@ -217,3 +217,28 @@ test('the assetfeed provider batches at 64 inputs, sets input_type and restores 
     assert.equal(calls[0].dimensions, 256);
     assert.ok(vectors[1][0] > 0 && vectors[1][1] === 0, 'second input keeps its own vector');
 });
+
+const aiapi_network_env = { LONGMEMORY_EMBEDDING_PROVIDER: 'aiapi-network', AI_API_KEY: 'k', LONGMEMORY_EMBEDDING_DIMENSION: '4', LONGMEMORY_EMBEDDING_FALLBACK: 'none' };
+
+test('the aiapi-network provider sends one batch with the configured dimension and restores order', async () => {
+    const calls: Array<{ url: string; authorization: string | null; body: any }> = [];
+    const fetcher: typeof fetch = async (url, init) => {
+        const body = JSON.parse(String(init?.body));
+        calls.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization'), body });
+        const data = body.input.map((_: string, index: number) => ({ index, embedding: index === 0 ? [1, 0, 0, 0] : [0, 1, 0, 0] })).reverse();
+        return new Response(JSON.stringify({ data }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const stack = create_embedding_stack(load_embedding_environment(aiapi_network_env)!, { fetch: fetcher, sleep: async () => {} });
+    assert.deepEqual(await stack.embed_many!(['first', 'second']), [[1, 0, 0, 0], [0, 1, 0, 0]]);
+    assert.deepEqual(calls, [{
+        url: 'https://api.aiapi.network/v1/embeddings',
+        authorization: 'Bearer k',
+        body: { model: 'text-embedding-3-small', input: ['first', 'second'], dimensions: 4, encoding_format: 'float' },
+    }]);
+});
+
+test('the aiapi-network provider needs AI_API_KEY and is never chosen because the key is set', async () => {
+    assert.equal(load_embedding_environment({ AI_API_KEY: 'k' }), null);
+    const stack = create_embedding_stack(load_embedding_environment({ ...aiapi_network_env, AI_API_KEY: '' })!, { fetch: unreachable, sleep: async () => {} });
+    await assert.rejects(stack.embed('text'), /AI API embeddings require AI_API_KEY/);
+});

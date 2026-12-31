@@ -162,6 +162,43 @@ export class assetfeed_embedding_provider extends remote_provider {
     }
 }
 
+export class aiapi_network_embedding_provider extends remote_provider {
+    readonly name = 'aiapi-network';
+    // The API takes up to 2048 texts per request.
+    private static readonly batch_limit = 2048;
+
+    async embed(text: string): Promise<number[]> {
+        return (await this.embed_many([text]))[0];
+    }
+
+    async embed_many(texts: string[]): Promise<number[][]> {
+        if (!texts.length) return [];
+        if (!this.config.aiapi_network_api_key) throw new Error('AI API embeddings require AI_API_KEY');
+        const url = `${this.config.aiapi_network_base_url.replace(/\/+$/, '')}/embeddings`;
+        const vectors: number[][] = [];
+        for (let start = 0; start < texts.length; start += aiapi_network_embedding_provider.batch_limit) {
+            const input = texts.slice(start, start + aiapi_network_embedding_provider.batch_limit);
+            const payload = await this.request(url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${this.config.aiapi_network_api_key}` },
+                body: JSON.stringify({ model: this.config.aiapi_network_model, input, dimensions: this.dimension, encoding_format: 'float' }),
+            });
+            const rows: Array<{ index?: unknown; embedding?: unknown }> = Array.isArray(payload?.data) ? payload.data : [];
+            if (rows.length !== input.length) throw new Error(`AI API returned ${rows.length} embeddings for ${input.length} inputs`);
+            const ordered = new Array<number[]>(input.length);
+            for (const row of rows) {
+                const index = row?.index;
+                if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= input.length || ordered[index]) {
+                    throw new Error('AI API returned invalid or duplicate embedding indexes');
+                }
+                ordered[index] = normalize_embedding_vector(row.embedding, this.dimension);
+            }
+            vectors.push(...ordered);
+        }
+        return vectors;
+    }
+}
+
 export class gemini_embedding_provider extends remote_provider {
     readonly name = 'gemini';
     private static readonly batch_limit = 100;
@@ -307,6 +344,7 @@ export function create_named_embedding_provider(name: embedding_provider_name, c
     if (name === 'aws') return new aws_bedrock_embedding_provider(config, dependencies);
     if (name === 'local') return new local_http_embedding_provider(config, dependencies);
     if (name === 'assetfeed') return new assetfeed_embedding_provider(config, dependencies);
+    if (name === 'aiapi-network') return new aiapi_network_embedding_provider(config, dependencies);
     if (name === 'siray') return new siray_embedding_provider(config, dependencies);
     return new synthetic_embedding_provider(config.dimension);
 }

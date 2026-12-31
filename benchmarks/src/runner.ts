@@ -93,6 +93,7 @@ const make_manifest = (
         aws: embedding.aws_model,
         siray: embedding.siray_model,
         assetfeed: embedding.assetfeed_model,
+        "aiapi-network": embedding.aiapi_network_model,
         local: embedding.local_model,
         synthetic: "deterministic-hash",
     } as Record<string, string>)[embedding.provider] : null;

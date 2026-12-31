@@ -51,6 +51,10 @@ the end of this file for historical context.
   conversation in Chat Memory and later imports failed with "session is already
   imported".
 
+### AI API embeddings
+
+- Added an `aiapi-network` embedding provider for [AI API (aiapi.network)](https://aiapi.network) (`AI_API_KEY`, default model `text-embedding-3-small`) that sends batches in one request.
+
 ### Recall response size
 
 - MCP recall supports optional `k` (1–1000) to cap candidate hits and
