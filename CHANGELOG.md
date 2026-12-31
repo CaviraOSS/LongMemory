@@ -53,7 +53,7 @@ the end of this file for historical context.
 
 ### AI API embeddings
 
-- Added an `aiapi-network` embedding provider for [AI API (aiapi.network)](https://aiapi.network) (`AI_API_KEY`, default model `text-embedding-3-small`) that sends batches in one request.
+- Added an `aiapi-network` embedding provider for [AI API (aiapi.network)](https://aiapi.network) (`AI_API_KEY`, default model `text-embedding-3-large`) that sends batches in one request.
 
 ### Recall response size
 

@@ -84,7 +84,7 @@ export function load_embedding_environment(env: NodeJS.ProcessEnv = process.env)
         assetfeed_model: value(env, 'LONGMEMORY_ASSETFEED_EMBEDDING_MODEL') ?? 'assetfeed/assetfeed-embed-v1',
         aiapi_network_api_key: value(env, 'AI_API_KEY'),
         aiapi_network_base_url: value(env, 'LONGMEMORY_AIAPI_NETWORK_BASE_URL') ?? 'https://api.aiapi.network/v1',
-        aiapi_network_model: value(env, 'LONGMEMORY_AIAPI_NETWORK_EMBEDDING_MODEL') ?? 'text-embedding-3-small',
+        aiapi_network_model: value(env, 'LONGMEMORY_AIAPI_NETWORK_EMBEDDING_MODEL') ?? 'text-embedding-3-large',
         local_url: value(env, 'LONGMEMORY_LOCAL_EMBEDDING_URL', 'OM_LOCAL_MODEL_URL'),
         local_model: value(env, 'LONGMEMORY_LOCAL_EMBEDDING_MODEL', 'LOCAL_MODEL_PATH', 'OM_LOCAL_MODEL_PATH') ?? 'local-model',
     };

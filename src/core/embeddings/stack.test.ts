@@ -233,7 +233,7 @@ test('the aiapi-network provider sends one batch with the configured dimension a
     assert.deepEqual(calls, [{
         url: 'https://api.aiapi.network/v1/embeddings',
         authorization: 'Bearer k',
-        body: { model: 'text-embedding-3-small', input: ['first', 'second'], dimensions: 4, encoding_format: 'float' },
+        body: { model: 'text-embedding-3-large', input: ['first', 'second'], dimensions: 4, encoding_format: 'float' },
     }]);
 });
 

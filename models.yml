@@ -36,7 +36,7 @@ providers:
         dimensions: 1024
         environment: LONGMEMORY_ASSETFEED_EMBEDDING_MODEL
     aiapi-network:
-        model: text-embedding-3-small
+        model: text-embedding-3-large
         dimensions: 1536
         environment: LONGMEMORY_AIAPI_NETWORK_EMBEDDING_MODEL
     local:
