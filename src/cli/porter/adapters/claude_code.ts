@@ -59,6 +59,8 @@ const parse_file = (path: string): portable_session => {
         let value: json;
         try { value = JSON.parse(line) as json; }
         catch (error) { skipped_lines.push({ line: index + 1, reason: error instanceof Error ? error.message : String(error) }); return; }
+        // A subagent's transcript carries its parent's sessionId, so it would import as another revision of that session.
+        if (value.isSidechain === true) return;
         if (typeof value.sessionId === 'string') source_session_id = value.sessionId;
         if (typeof value.cwd === 'string') cwd = value.cwd;
         const message = value.message && typeof value.message === 'object' ? value.message as json : value;
