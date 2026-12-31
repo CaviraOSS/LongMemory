@@ -30,6 +30,7 @@ permission, contradiction, confidence, and grounding gates.
 | Local HTTP        | `LONGMEMORY_LOCAL_EMBEDDING_URL` | `local-model`                      |
 | Siray             | `SIRAY_API_TOKEN`                | `text-embedding-3-small`           |
 | AssetFeed         | `ASSETFEED_API_KEY`              | `assetfeed/assetfeed-embed-v1`     |
+| AI API            | `AI_API_KEY`                     | `text-embedding-3-large`           |
 | Synthetic         | no credentials                   | deterministic multilingual hashing |
 
 All provider vectors are validated and L2 normalized. Existing providers resize
@@ -88,6 +89,27 @@ and resizes the vector to the configured dimension. Documents are sent with
 `input_type=document` and queries with `input_type=query`. Batches are capped at
 64 inputs per request, and response indexes restore input order. The API
 truncates queries at 512 tokens and documents at 1024 tokens.
+
+## AI API
+
+[AI API (aiapi.network)](https://docs.aiapi.network/quickstart) serves embedding
+models through an OpenAI-format endpoint at
+`https://api.aiapi.network/v1/embeddings`. Create a key at
+[aiapi.network/keys](https://aiapi.network/keys).
+
+```env
+LONGMEMORY_EMBEDDING_PROVIDER=aiapi-network
+LONGMEMORY_EMBEDDING_DIMENSION=1536
+AI_API_KEY=...
+LONGMEMORY_AIAPI_NETWORK_EMBEDDING_MODEL=text-embedding-3-large
+LONGMEMORY_AIAPI_NETWORK_BASE_URL=https://api.aiapi.network/v1
+```
+
+`LONGMEMORY_EMBEDDING_DIMENSION` is sent as `dimensions`, so choose a model that
+can shorten its vectors to that length. Up to 2048 texts go in one request, and
+response indexes restore input order. `AI_API_KEY` is read only when
+`aiapi-network` is the selected provider or a fallback; if that name already
+holds a key for another service, set it for the LongMemory process only.
 
 ## NVIDIA Nemotron
 
